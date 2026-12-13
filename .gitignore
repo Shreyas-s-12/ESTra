@@ -1,0 +1,21 @@
+# Dataset
+dataset/raw/
+dataset/processed/
+dataset/sample/
+*.psv
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Models and generated files
+models/saved/
+*.joblib
+*.pkl
+results/
+logs/
+
+# Environment
+.env

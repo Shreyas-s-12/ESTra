@@ -1,0 +1,155 @@
+"""Pandas-backed QAbstractTableModel and spreadsheet-style QTableView for ESTra."""
+
+from __future__ import annotations
+
+from typing import Any, List, Optional
+
+import numpy as np
+import pandas as pd
+from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PyQt6.QtGui import QBrush, QColor
+from PyQt6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
+
+from config import TARGET_COLUMN
+
+
+class PandasTableModel(QAbstractTableModel):
+    """High-performance Qt table model backed by a Pandas DataFrame."""
+
+    MISSING_BG = QBrush(QColor(120, 80, 20, 65))
+    MISSING_FG = QBrush(QColor("#F59E0B"))
+    SEPSIS_BG = QBrush(QColor(185, 28, 28, 55))
+    NUM_FG = QBrush(QColor("#F8FAFC"))
+
+    def __init__(
+        self,
+        df: Optional[pd.DataFrame] = None,
+        highlight_missing: bool = True,
+        highlight_sepsis: bool = True,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self._df = df.copy() if df is not None else pd.DataFrame()
+        self.highlight_missing = highlight_missing
+        self.highlight_sepsis = highlight_sepsis
+        self._sepsis_col_idx = self._find_sepsis_col()
+
+    def _find_sepsis_col(self) -> Optional[int]:
+        for name in (TARGET_COLUMN, "sepsis_positive", "ActualSepsisLabel", "PredictedClass"):
+            if name in self._df.columns:
+                return list(self._df.columns).index(name)
+        return None
+
+    def set_dataframe(self, df: pd.DataFrame) -> None:
+        """Replace backing DataFrame safely."""
+        self.beginResetModel()
+        self._df = df.copy()
+        self._sepsis_col_idx = self._find_sepsis_col()
+        self.endResetModel()
+
+    def set_highlight_missing(self, enabled: bool) -> None:
+        self.highlight_missing = enabled
+        if not self._df.empty:
+            top_left = self.index(0, 0)
+            bot_right = self.index(self.rowCount() - 1, self.columnCount() - 1)
+            self.dataChanged.emit(top_left, bot_right, [Qt.ItemDataRole.BackgroundRole, Qt.ItemDataRole.ForegroundRole])
+
+    def dataframe(self) -> pd.DataFrame:
+        return self._df
+
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._df)
+
+    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._df.columns)
+
+    def headerData(
+        self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole
+    ) -> Any:
+        if role != Qt.ItemDataRole.DisplayRole:
+            return None
+        if orientation == Qt.Orientation.Horizontal:
+            if 0 <= section < len(self._df.columns):
+                return str(self._df.columns[section])
+        else:
+            return str(section + 1)
+        return None
+
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
+        if not index.isValid():
+            return None
+        row = index.row()
+        col = index.column()
+        val = self._df.iat[row, col]
+        is_na = pd.isna(val)
+
+        if role == Qt.ItemDataRole.DisplayRole:
+            if is_na:
+                return "NaN"
+            if isinstance(val, (float, np.floating)):
+                if float(val).is_integer():
+                    return f"{int(val)}"
+                return f"{val:.4f}".rstrip("0").rstrip(".")
+            return str(val)
+
+        if role == Qt.ItemDataRole.TextAlignmentRole:
+            if is_na or isinstance(val, (int, float, np.integer, np.floating)):
+                return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+        if role == Qt.ItemDataRole.BackgroundRole:
+            if is_na and self.highlight_missing:
+                return self.MISSING_BG
+            if self.highlight_sepsis and self._sepsis_col_idx is not None:
+                sep_val = self._df.iat[row, self._sepsis_col_idx]
+                if not pd.isna(sep_val) and float(sep_val) == 1.0:
+                    return self.SEPSIS_BG
+            return None
+
+        if role == Qt.ItemDataRole.ForegroundRole:
+            if is_na and self.highlight_missing:
+                return self.MISSING_FG
+            return self.NUM_FG
+
+        return None
+
+    def sort(self, column: int, order: Qt.SortOrder = Qt.SortOrder.AscendingOrder) -> None:
+        if self._df.empty or not (0 <= column < len(self._df.columns)):
+            return
+        col_name = self._df.columns[column]
+        ascending = order == Qt.SortOrder.AscendingOrder
+        self.layoutAboutToBeChanged.emit()
+        self._df = self._df.sort_values(
+            by=col_name, ascending=ascending, na_position="last", kind="mergesort"
+        ).reset_index(drop=True)
+        self.layoutChanged.emit()
+
+
+class DataTableView(QTableView):
+    """Configured spreadsheet-style QTableView with sorting, selection, and column controls."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setAlternatingRowColors(True)
+        self.setSortingEnabled(True)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.horizontalHeader().setStretchLastSection(False)
+        self.horizontalHeader().setDefaultSectionSize(124)
+        self.verticalHeader().setDefaultSectionSize(26)
+
+    def apply_column_visibility(self, visible_columns: List[str]) -> None:
+        """Show only columns present in `visible_columns`."""
+        model = self.model()
+        if not isinstance(model, PandasTableModel):
+            return
+        visible_set = set(visible_columns)
+        for col_idx, col_name in enumerate(model.dataframe().columns):
+            self.setColumnHidden(col_idx, str(col_name) not in visible_set)

@@ -1,0 +1,4 @@
+dataset,total_patients,total_observations,clinical_variables,total_columns,sepsis_positive_patients,sepsis_positive_patient_pct,non_sepsis_patients,non_sepsis_patient_pct,sepsis_positive_observations,sepsis_positive_obs_pct,sepsis_negative_observations,sepsis_negative_obs_pct,mean_obs_per_patient,median_obs_per_patient,min_obs_per_patient,max_obs_per_patient,clinical_missing_cells,clinical_total_cells,overall_clinical_missing_pct
+Training Set A,20336,790215,40,41,1790,8.8021,18546,91.1979,17136,2.1685,773079,97.8315,38.86,39.0,8,336,22102799,31608600,69.9265
+Training Set B,20000,761995,40,41,1142,5.71,18858,94.29,10780,1.4147,751215,98.5853,38.1,38.0,8,336,21409356,30479800,70.2411
+Overall,40336,1552210,40,41,2932,7.2689,37404,92.7311,27916,1.7985,1524294,98.2015,38.48,38.0,8,336,43512155,62088400,70.081
