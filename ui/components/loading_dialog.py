@@ -1,4 +1,4 @@
-"""Non-blocking progress dialog and inline busy indicator for background tasks."""
+"""Light-theme progress dialog for background tasks."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from config import THEME_COLORS
 
 
 class LoadingDialog(QDialog):
-    """Modal-friendly progress dialog wired to background QThread progress & cancel."""
+    """Clean white progress dialog wired to background QThread progress & cancel."""
 
     cancel_requested = pyqtSignal()
 

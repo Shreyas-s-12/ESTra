@@ -1,11 +1,10 @@
-"""Model Evaluation page operating strictly on the untouched patient-level test set."""
+"""Model Evaluation page operating strictly on the untouched test set (Light Theme)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-import numpy as np
 import pandas as pd
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
@@ -33,6 +32,7 @@ from backend.xgboost_model import load_saved_xgboost_model
 from config import METRICS_DIR, REPORTS_DIR, THEME_COLORS
 from ui.components.chart_widget import ChartWidget
 from ui.components.metric_card import MetricCard
+from ui.styles import apply_card_shadow
 
 
 class ModelEvaluationPage(QWidget):
@@ -58,26 +58,27 @@ class ModelEvaluationPage(QWidget):
         content = QWidget()
         scroll.setWidget(content)
         root = QVBoxLayout(content)
-        root.setContentsMargins(16, 14, 16, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(24, 18, 24, 24)
+        root.setSpacing(14)
 
         # Header
-        title = QLabel("Model Evaluation (Untouched Patient-Level Test Set)")
-        title.setStyleSheet(f"font-size: 16pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        title = QLabel("Model Evaluation")
+        title.setStyleSheet(f"font-size: 19pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
         sub = QLabel(
-            "Evaluates final performance strictly on the untouched test split. Feature importance reflects model-specific "
-            "predictive gain, not clinical causation. Not clinically validated."
+            "Evaluates final performance strictly on the untouched patient-level test split. "
+            "Feature importance reflects model-specific predictive gain, not clinical causation."
         )
         sub.setWordWrap(True)
-        sub.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 9pt;")
+        sub.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 9.5pt;")
         root.addWidget(title)
         root.addWidget(sub)
 
         # Controls Bar
         ctrl = QFrame()
         ctrl.setObjectName("Card")
+        apply_card_shadow(ctrl)
         ctrl_layout = QHBoxLayout(ctrl)
-        ctrl_layout.setContentsMargins(12, 10, 12, 10)
+        ctrl_layout.setContentsMargins(14, 10, 14, 10)
         ctrl_layout.setSpacing(10)
 
         ctrl_layout.addWidget(QLabel("Classification Threshold:"))
@@ -107,35 +108,34 @@ class ModelEvaluationPage(QWidget):
             ctrl_layout.addWidget(b)
         root.addWidget(ctrl)
 
-        # 8 Metric Cards
+        # Metric Cards (7 required metrics + Test Set Size card = clean 4x2 grid)
         cards_grid = QGridLayout()
-        cards_grid.setSpacing(10)
-        self.c_acc = MetricCard("Accuracy", "--", "Imbalanced caveat", THEME_COLORS["primary"])
-        self.c_prec = MetricCard("Precision (PPV)", "--", "Positive predictive value", THEME_COLORS["secondary"])
-        self.c_rec = MetricCard("Recall / Sensitivity", "--", "Sepsis detection rate", THEME_COLORS["warning"])
-        self.c_spec = MetricCard("Specificity", "--", "True negative rate", THEME_COLORS["success"])
-        self.c_f1 = MetricCard("F1-Score", "--", "Harmonic mean P & R", "#A78BFA")
-        self.c_auroc = MetricCard("AUROC", "--", "Threshold-free ROC", THEME_COLORS["primary"])
-        self.c_auprc = MetricCard("AUPRC", "--", "Imbalanced PR summary", THEME_COLORS["danger"])
-        self.c_test = MetricCard("Test Split Size", "--", "Patients & hourly rows", THEME_COLORS["secondary"])
+        cards_grid.setSpacing(12)
+        self.c_acc = MetricCard("Accuracy", "--", "Imbalanced caveat", THEME_COLORS["primary"], "check", THEME_COLORS["light_blue"])
+        self.c_prec = MetricCard("Precision", "--", "Positive predictive value", THEME_COLORS["primary"], "evaluation", THEME_COLORS["light_blue"])
+        self.c_rec = MetricCard("Recall", "--", "Sensitivity / detection rate", THEME_COLORS["warning"], "pulse", "#FFFBEB")
+        self.c_spec = MetricCard("Specificity", "--", "True negative rate", THEME_COLORS["success"], "check", "#F0FDF4")
+        self.c_f1 = MetricCard("F1-Score", "--", "Harmonic mean P & R", THEME_COLORS["secondary"], "evaluation", THEME_COLORS["light_blue"])
+        self.c_auroc = MetricCard("AUROC", "--", "Area under ROC curve", THEME_COLORS["primary"], "pulse", THEME_COLORS["light_blue"])
+        self.c_auprc = MetricCard("AUPRC", "--", "Imbalanced PR summary", THEME_COLORS["danger"], "alert", "#FEF2F2")
+        self.c_test = MetricCard("Test Split Size", "--", "Untouched test cohort", THEME_COLORS["secondary"], "database", THEME_COLORS["light_blue"])
 
         all_cards = [
             self.c_acc, self.c_prec, self.c_rec, self.c_spec,
             self.c_f1, self.c_auroc, self.c_auprc, self.c_test,
         ]
         for idx, card in enumerate(all_cards):
-            card.setMinimumHeight(84)
             cards_grid.addWidget(card, idx // 4, idx % 4)
         root.addLayout(cards_grid)
 
-        # 5 Charts across a clean grid
+        # Charts Grid (white containers)
         charts_grid = QGridLayout()
-        charts_grid.setSpacing(12)
-        self.chart_cm = ChartWidget((5.2, 3.8))
-        self.chart_roc = ChartWidget((5.2, 3.8))
-        self.chart_pr = ChartWidget((5.2, 3.8))
-        self.chart_fi = ChartWidget((5.2, 3.8))
-        self.chart_metrics_bar = ChartWidget((10.6, 3.0))
+        charts_grid.setSpacing(14)
+        self.chart_cm = ChartWidget((5.4, 3.8))
+        self.chart_roc = ChartWidget((5.4, 3.8))
+        self.chart_pr = ChartWidget((5.4, 3.8))
+        self.chart_fi = ChartWidget((5.4, 3.8))
+        self.chart_metrics_bar = ChartWidget((10.8, 3.1))
 
         charts_grid.addWidget(self.chart_cm, 0, 0)
         charts_grid.addWidget(self.chart_roc, 0, 1)
@@ -182,10 +182,10 @@ class ModelEvaluationPage(QWidget):
         m = res["metrics"]
         cm = res["cm_matrix"]
 
-        # 1. Confusion Matrix Heatmap
+        # 1. Confusion Matrix
         ax_cm = self.chart_cm.clear_and_get_axes()
         ax_cm.grid(False)
-        im = ax_cm.imshow(cm, cmap="Blues", aspect="auto")
+        ax_cm.imshow(cm, cmap="Blues", aspect="auto")
         ax_cm.set_xticks([0, 1])
         ax_cm.set_yticks([0, 1])
         ax_cm.set_xticklabels(["Predicted 0", "Predicted 1"])
@@ -193,35 +193,35 @@ class ModelEvaluationPage(QWidget):
         thresh_c = cm.max() / 2.0 if cm.max() > 0 else 0.5
         for i in range(2):
             for j in range(2):
-                txt_col = "#F8FAFC" if cm[i, j] > thresh_c else "#0B1220"
+                txt_col = "#FFFFFF" if cm[i, j] > thresh_c else THEME_COLORS["text_main"]
                 ax_cm.text(j, i, f"{cm[i, j]:,}", ha="center", va="center", color=txt_col, fontsize=11, fontweight="bold")
-        ax_cm.set_title(f"Confusion Matrix (Threshold={m['threshold']:.2f})")
+        ax_cm.set_title(f"Confusion Matrix (Threshold = {m['threshold']:.2f})")
         self.chart_cm.draw()
 
         # 2. ROC Curve
         ax_roc = self.chart_roc.clear_and_get_axes()
         roc = res["roc_curve"]
-        ax_roc.plot(roc["fpr"], roc["tpr"], color=THEME_COLORS["secondary"], linewidth=2.0, label=f"XGBoost (AUROC = {roc['auroc']:.4f})")
-        ax_roc.plot([0, 1], [0, 1], linestyle="--", color=THEME_COLORS["text_secondary"], linewidth=1.1, label="Random Baseline")
+        ax_roc.plot(roc["fpr"], roc["tpr"], color=THEME_COLORS["primary"], linewidth=2.2, label=f"XGBoost (AUROC = {roc['auroc']:.4f})")
+        ax_roc.plot([0, 1], [0, 1], linestyle="--", color=THEME_COLORS["text_muted"], linewidth=1.2, label="Random Baseline")
         ax_roc.set_title("ROC Curve (Untouched Test Set)")
         ax_roc.set_xlabel("False Positive Rate")
         ax_roc.set_ylabel("True Positive Rate (Sensitivity)")
-        ax_roc.legend(facecolor="#111C2E", edgecolor=THEME_COLORS["border"], labelcolor=THEME_COLORS["text_main"], fontsize=8.5)
+        ChartWidget.style_legend(ax_roc, loc="lower right")
         self.chart_roc.draw()
 
         # 3. Precision-Recall Curve
         ax_pr = self.chart_pr.clear_and_get_axes()
         pr = res["pr_curve"]
-        ax_pr.plot(pr["recall"], pr["precision"], color=THEME_COLORS["warning"], linewidth=2.0, label=f"XGBoost (AUPRC = {pr['auprc']:.4f})")
+        ax_pr.plot(pr["recall"], pr["precision"], color=THEME_COLORS["primary"], linewidth=2.2, label=f"XGBoost (AUPRC = {pr['auprc']:.4f})")
         pos_rate = m["test_positive_obs"] / max(1, m["test_observations"])
-        ax_pr.axhline(pos_rate, linestyle="--", color=THEME_COLORS["text_secondary"], linewidth=1.1, label=f"Prevalence = {pos_rate:.4f}")
+        ax_pr.axhline(pos_rate, linestyle="--", color=THEME_COLORS["warning"], linewidth=1.2, label=f"Prevalence = {pos_rate:.4f}")
         ax_pr.set_title("Precision-Recall Curve (Untouched Test Set)")
         ax_pr.set_xlabel("Recall (Sensitivity)")
         ax_pr.set_ylabel("Precision")
-        ax_pr.legend(facecolor="#111C2E", edgecolor=THEME_COLORS["border"], labelcolor=THEME_COLORS["text_main"], fontsize=8.5)
+        ChartWidget.style_legend(ax_pr, loc="upper right")
         self.chart_pr.draw()
 
-        # 4. Feature Importance Chart (Gain)
+        # 4. Feature Importance
         ax_fi = self.chart_fi.clear_and_get_axes()
         fi_top = res["feature_importance_df"].head(15).iloc[::-1]
         ax_fi.barh(fi_top["feature"], fi_top["importance_gain"], color=THEME_COLORS["primary"])
@@ -229,7 +229,7 @@ class ModelEvaluationPage(QWidget):
         ax_fi.set_xlabel("XGBoost Gain (Not Clinical Causation)")
         self.chart_fi.draw()
 
-        # 5. Evaluation Metric Comparison Bar Chart
+        # 5. Evaluation Metric Comparison
         ax_bar = self.chart_metrics_bar.clear_and_get_axes()
         names = ["Accuracy", "Precision", "Recall", "Specificity", "F1-Score", "AUROC", "AUPRC"]
         vals = [
@@ -238,13 +238,21 @@ class ModelEvaluationPage(QWidget):
         ]
         bar_cols = [
             THEME_COLORS["primary"], THEME_COLORS["secondary"], THEME_COLORS["warning"],
-            THEME_COLORS["success"], "#A78BFA", "#60A5FA", THEME_COLORS["danger"],
+            THEME_COLORS["success"], "#6366F1", THEME_COLORS["primary"], THEME_COLORS["danger"],
         ]
-        bars = ax_bar.bar(names, vals, color=bar_cols, width=0.52)
+        bars = ax_bar.bar(names, vals, color=bar_cols, width=0.48)
         for b, v in zip(bars, vals):
-            ax_bar.text(b.get_x() + b.get_width() / 2, v + 0.02, f"{v:.3f}", ha="center", va="bottom",
-                        color=THEME_COLORS["text_main"], fontsize=8.5, fontweight="bold")
-        ax_bar.set_ylim(0, 1.12)
+            ax_bar.text(
+                b.get_x() + b.get_width() / 2,
+                v + 0.02,
+                f"{v:.3f}",
+                ha="center",
+                va="bottom",
+                color=THEME_COLORS["text_main"],
+                fontsize=8.5,
+                fontweight="bold",
+            )
+        ax_bar.set_ylim(0, 1.15)
         ax_bar.set_title("Evaluation Metric Comparison (Untouched Test Set)")
         ax_bar.set_ylabel("Score")
         self.chart_metrics_bar.draw()

@@ -42,6 +42,7 @@ from backend.utils import WorkerThread
 from config import ALL_COLUMNS, REPORTS_DIR, THEME_COLORS
 from ui.components.data_table import DataTableView, PandasTableModel
 from ui.components.metric_card import MetricCard
+from ui.styles import apply_card_shadow
 
 
 class ColumnVisibilityDialog(QDialog):
@@ -128,8 +129,9 @@ class DatasetViewerWidget(QWidget):
         # Header
         hdr = QHBoxLayout()
         title_box = QVBoxLayout()
+        title_box.setSpacing(2)
         title = QLabel("Dataset Explorer")
-        title.setStyleSheet(f"font-size: 16pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        title.setStyleSheet(f"font-size: 19pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
         sub = QLabel(
             "Browse Training Set A and Training Set B on demand, inspect complete hourly patient records, and export selected cohorts."
         )
@@ -147,6 +149,7 @@ class DatasetViewerWidget(QWidget):
         # Controls Bar
         ctrl_card = QFrame()
         ctrl_card.setObjectName("Card")
+        apply_card_shadow(ctrl_card)
         ctrl_layout = QHBoxLayout(ctrl_card)
         ctrl_layout.setContentsMargins(12, 10, 12, 10)
         ctrl_layout.setSpacing(10)
@@ -188,12 +191,13 @@ class DatasetViewerWidget(QWidget):
         # Left Panel: Patient Index
         left_panel = QFrame()
         left_panel.setObjectName("Card")
+        apply_card_shadow(left_panel)
         left_layout = QVBoxLayout(left_panel)
-        left_layout.setContentsMargins(10, 10, 10, 10)
+        left_layout.setContentsMargins(12, 12, 12, 12)
         left_layout.setSpacing(8)
 
         self.index_title_lbl = QLabel("Patient Directory (Paginated)")
-        self.index_title_lbl.setStyleSheet(f"font-weight: 700; color: {THEME_COLORS['secondary']};")
+        self.index_title_lbl.setStyleSheet(f"font-weight: 700; font-size: 10pt; color: {THEME_COLORS['primary']};")
         left_layout.addWidget(self.index_title_lbl)
 
         self.index_model = PandasTableModel(highlight_missing=False, highlight_sepsis=True)
@@ -224,18 +228,20 @@ class DatasetViewerWidget(QWidget):
 
         # Inspection cards
         kpi_row = QHBoxLayout()
-        self.card_pid = MetricCard("Selected Patient", "--", "Dataset split", THEME_COLORS["primary"])
-        self.card_obs = MetricCard("Hourly Observations", "--", "ICU stay length", THEME_COLORS["secondary"])
-        self.card_avail = MetricCard("Available Variables", "--", "Missingness %", THEME_COLORS["warning"])
-        self.card_sepsis = MetricCard("SepsisLabel Distribution", "--", "Positive vs Negative hours", THEME_COLORS["danger"])
+        kpi_row.setSpacing(10)
+        self.card_pid = MetricCard("Selected Patient", "--", "Dataset split", THEME_COLORS["primary"], "prediction", THEME_COLORS["light_blue"])
+        self.card_obs = MetricCard("Hourly Observations", "--", "ICU stay length", THEME_COLORS["secondary"], "pulse", THEME_COLORS["light_blue"])
+        self.card_avail = MetricCard("Available Variables", "--", "Missingness %", THEME_COLORS["warning"], "database", "#FFFBEB")
+        self.card_sepsis = MetricCard("SepsisLabel Distribution", "--", "Positive vs Negative hours", THEME_COLORS["danger"], "alert", "#FEF2F2")
         for c in (self.card_pid, self.card_obs, self.card_avail, self.card_sepsis):
-            c.setMinimumHeight(82)
+            c.setMinimumHeight(88)
             kpi_row.addWidget(c)
         right_layout.addLayout(kpi_row)
 
         # Spreadsheet search + column + export toolbar
         tbl_bar = QFrame()
         tbl_bar.setObjectName("Card")
+        apply_card_shadow(tbl_bar)
         tbl_bar_layout = QHBoxLayout(tbl_bar)
         tbl_bar_layout.setContentsMargins(10, 8, 10, 8)
         tbl_bar_layout.setSpacing(8)

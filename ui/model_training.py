@@ -1,4 +1,4 @@
-"""XGBoost Model Training page with hyperparameter controls and live LogLoss curve."""
+"""XGBoost Model Training page in Premium Light Theme."""
 
 from __future__ import annotations
 
@@ -10,32 +10,35 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from backend.preprocessing import load_preprocessing_pipeline
 from backend.utils import WorkerThread
 from backend.xgboost_model import load_saved_xgboost_model, train_xgboost_model
 from config import (
     DEFAULT_XGBOOST_PARAMS,
     MODEL_METADATA_PATH,
+    PREPROCESSING_PIPELINE_PATH,
     THEME_COLORS,
     XGBOOST_MODEL_PATH,
 )
 from ui.components.chart_widget import ChartWidget
 from ui.components.metric_card import MetricCard
+from ui.styles import apply_card_shadow
 
 
 class ModelTrainingPage(QWidget):
-    """Train, monitor, stop, and persist the Phase-I XGBoost early sepsis model."""
+    """Train, monitor, stop, and inspect the Phase-I XGBoost early sepsis model."""
 
     status_message = pyqtSignal(str)
     training_completed = pyqtSignal(dict)
@@ -44,29 +47,67 @@ class ModelTrainingPage(QWidget):
         super().__init__(parent)
         self._worker: Optional[WorkerThread] = None
         self._build_ui()
+        self._refresh_dataset_split_info()
         self._load_existing_model_info()
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(12)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
 
-        title = QLabel("XGBoost Model Training (Phase-I Baseline)")
-        title.setStyleSheet(f"font-size: 16pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        outer.addWidget(scroll)
+
+        content = QWidget()
+        scroll.setWidget(content)
+        root = QVBoxLayout(content)
+        root.setContentsMargins(24, 18, 24, 24)
+        root.setSpacing(14)
+
+        title = QLabel("XGBoost Model Training")
+        title.setStyleSheet(f"font-size: 19pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
         sub = QLabel(
-            "Trains an XGBoost binary classifier on the patient-level training split, monitors LogLoss on validation, "
-            "and leaves the test set untouched. Hyperparameters below are baseline settings."
+            "Train the Phase-I XGBoost baseline classifier on the patient-level training split, "
+            "monitor LogLoss on validation, and leave the test split untouched."
         )
         sub.setWordWrap(True)
         sub.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 9.5pt;")
         root.addWidget(title)
         root.addWidget(sub)
 
-        # Hyperparameters Card
-        grp = QGroupBox("XGBoost Hyperparameter Configuration")
-        grid = QGridLayout(grp)
-        grid.setSpacing(10)
+        # Top Row: XGBoost Model Info + Dataset Split Info | Hyperparameter Configuration
+        top_row = QHBoxLayout()
+        top_row.setSpacing(14)
 
+        info_card = QFrame()
+        info_card.setObjectName("Card")
+        apply_card_shadow(info_card)
+        info_lay = QVBoxLayout(info_card)
+        info_lay.setContentsMargins(16, 14, 16, 14)
+        info_lay.setSpacing(6)
+        ih = QLabel("Model & Dataset Split Information")
+        ih.setStyleSheet(f"font-size: 11pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        info_lay.addWidget(ih)
+        self.split_info_lbl = QLabel("Checking preprocessed splits...")
+        self.split_info_lbl.setWordWrap(True)
+        self.split_info_lbl.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 9pt; line-height: 1.4;")
+        info_lay.addWidget(self.split_info_lbl)
+        info_lay.addStretch()
+        top_row.addWidget(info_card, 2)
+
+        hp_card = QFrame()
+        hp_card.setObjectName("Card")
+        apply_card_shadow(hp_card)
+        hp_outer = QVBoxLayout(hp_card)
+        hp_outer.setContentsMargins(16, 14, 16, 14)
+        hp_outer.setSpacing(10)
+        hh = QLabel("Hyperparameter Configuration")
+        hh.setStyleSheet(f"font-size: 11pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        hp_outer.addWidget(hh)
+
+        grid = QGridLayout()
+        grid.setSpacing(10)
         grid.addWidget(QLabel("n_estimators:"), 0, 0)
         self.n_est_spin = QSpinBox()
         self.n_est_spin.setRange(10, 2000)
@@ -102,26 +143,26 @@ class ModelTrainingPage(QWidget):
         self.col_spin.setValue(float(DEFAULT_XGBOOST_PARAMS["colsample_bytree"]))
         grid.addWidget(self.col_spin, 1, 3)
 
-        grid.addWidget(QLabel("early_stopping_rounds:"), 1, 4)
+        grid.addWidget(QLabel("early_stopping:"), 1, 4)
         self.es_spin = QSpinBox()
         self.es_spin.setRange(0, 200)
         self.es_spin.setValue(30)
         grid.addWidget(self.es_spin, 1, 5)
 
-        self.spw_cb = QCheckBox("Apply training-only class imbalance weighting (scale_pos_weight = Neg / Pos)")
+        self.spw_cb = QCheckBox("Apply training-only imbalance weighting (scale_pos_weight = Neg / Pos)")
         self.spw_cb.setChecked(True)
-        grid.addWidget(self.spw_cb, 2, 0, 1, 4)
+        grid.addWidget(self.spw_cb, 2, 0, 1, 6)
 
-        save_lbl = QLabel(f"Model Path: {XGBOOST_MODEL_PATH}")
-        save_lbl.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 8.5pt;")
-        grid.addWidget(save_lbl, 2, 4, 1, 2)
-        root.addWidget(grp)
+        hp_outer.addLayout(grid)
+        top_row.addWidget(hp_card, 3)
+        root.addLayout(top_row)
 
-        # Controls Bar
+        # Controls Bar Card
         ctrl = QFrame()
         ctrl.setObjectName("Card")
+        apply_card_shadow(ctrl)
         ctrl_layout = QHBoxLayout(ctrl)
-        ctrl_layout.setContentsMargins(12, 10, 12, 10)
+        ctrl_layout.setContentsMargins(14, 10, 14, 10)
         ctrl_layout.setSpacing(10)
 
         self.start_btn = QPushButton("Start Training")
@@ -141,37 +182,76 @@ class ModelTrainingPage(QWidget):
 
         self.status_lbl = QLabel("Ready")
         self.status_lbl.setMinimumWidth(240)
-        self.status_lbl.setStyleSheet(f"color: {THEME_COLORS['secondary']}; font-weight: 600;")
+        self.status_lbl.setStyleSheet(
+            f"background-color: {THEME_COLORS['light_blue']}; color: {THEME_COLORS['primary']}; "
+            "border: 1px solid #DBEAFE; border-radius: 10px; padding: 4px 10px; font-weight: 600;"
+        )
         ctrl_layout.addWidget(self.status_lbl)
         root.addWidget(ctrl)
 
         # Output Metric Cards
         kpi_row = QHBoxLayout()
-        self.card_train = MetricCard("Training Observations", "--", "Pos / Neg counts", THEME_COLORS["primary"])
-        self.card_val = MetricCard("Validation Observations", "--", "Pos / Neg counts", THEME_COLORS["secondary"])
-        self.card_rounds = MetricCard("Boosted Rounds", "--", "Duration", THEME_COLORS["success"])
-        self.card_loss = MetricCard("Final Val LogLoss", "--", "scale_pos_weight", THEME_COLORS["warning"])
+        kpi_row.setSpacing(12)
+        self.card_train = MetricCard("Training Observations", "--", "Pos / Neg counts", THEME_COLORS["primary"], "database", THEME_COLORS["light_blue"])
+        self.card_val = MetricCard("Validation Observations", "--", "Pos / Neg counts", THEME_COLORS["secondary"], "check", THEME_COLORS["light_blue"])
+        self.card_rounds = MetricCard("Boosted Rounds", "--", "Duration", THEME_COLORS["success"], "training", "#F0FDF4")
+        self.card_loss = MetricCard("Final Val LogLoss", "--", "scale_pos_weight", THEME_COLORS["warning"], "pulse", "#FFFBEB")
         for c in (self.card_train, self.card_val, self.card_rounds, self.card_loss):
-            c.setMinimumHeight(82)
             kpi_row.addWidget(c)
         root.addLayout(kpi_row)
 
-        # Bottom: Training Curve + Metadata Log
+        # Bottom Row: Loss Curve + Saved Model Configuration Card
         bot = QHBoxLayout()
+        bot.setSpacing(14)
         self.loss_chart = ChartWidget((6.2, 3.6))
+
+        cfg_card = QFrame()
+        cfg_card.setObjectName("Card")
+        apply_card_shadow(cfg_card)
+        cfg_lay = QVBoxLayout(cfg_card)
+        cfg_lay.setContentsMargins(14, 12, 14, 12)
+        cfg_lbl = QLabel("Saved Model Configuration & Metadata")
+        cfg_lbl.setStyleSheet(f"font-size: 10.5pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        cfg_lay.addWidget(cfg_lbl)
+
         self.meta_box = QTextEdit()
         self.meta_box.setReadOnly(True)
         self.meta_box.setMinimumWidth(340)
+        cfg_lay.addWidget(self.meta_box)
+
         bot.addWidget(self.loss_chart, 3)
-        bot.addWidget(self.meta_box, 2)
+        bot.addWidget(cfg_card, 2)
         root.addLayout(bot, 1)
+
+    def _refresh_dataset_split_info(self) -> None:
+        if not PREPROCESSING_PIPELINE_PATH.is_file():
+            self.split_info_lbl.setText(
+                "No preprocessed split cache found yet. Run Step 4 (Preprocessing) before training.\n\n"
+                f"Target Artifact: {XGBOOST_MODEL_PATH}"
+            )
+            return
+        try:
+            _, meta = load_preprocessing_pipeline()
+            ss = meta.get("split_summary", {})
+            tr = ss.get("train", {})
+            va = ss.get("val", {})
+            self.split_info_lbl.setText(
+                f"Algorithm: XGBClassifier (tree_method=hist)\n"
+                f"Dataset Scope: {meta.get('dataset_scope', 'N/A')}\n"
+                f"Train Split: {tr.get('patients', 0):,} patients / {tr.get('observations', 0):,} rows\n"
+                f"Val Split: {va.get('patients', 0):,} patients / {va.get('observations', 0):,} rows\n"
+                f"Imputation: {meta.get('imputation_strategy', 'N/A')}\n"
+                f"Model Save Path: {XGBOOST_MODEL_PATH}"
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     def _load_existing_model_info(self) -> None:
         if XGBOOST_MODEL_PATH.is_file():
             try:
                 _, meta = load_saved_xgboost_model()
                 self._populate_output(meta)
-                self.status_lbl.setText("Saved model loaded")
+                self.status_lbl.setText("Saved model ready")
             except Exception:  # noqa: BLE001
                 pass
 
@@ -179,10 +259,11 @@ class ModelTrainingPage(QWidget):
         if self._worker is not None and self._worker.isRunning():
             return
 
+        self._refresh_dataset_split_info()
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.progress_bar.setValue(0)
-        self.status_lbl.setText("Initializing XGBoost training...")
+        self.status_lbl.setText("Initializing XGBoost...")
 
         self._worker = WorkerThread(
             train_xgboost_model,
@@ -215,9 +296,10 @@ class ModelTrainingPage(QWidget):
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.progress_bar.setValue(100)
-        suffix = " (stopped early by user)" if meta.get("stopped_by_user") else ""
+        suffix = " (stopped early)" if meta.get("stopped_by_user") else ""
         self.status_lbl.setText(f"Trained {meta['num_boosted_rounds']} rounds{suffix}")
         self._populate_output(meta)
+        self._refresh_dataset_split_info()
         self.training_completed.emit(meta)
         self.status_message.emit("XGBoost model trained and saved via Joblib.")
 
@@ -252,12 +334,12 @@ class ModelTrainingPage(QWidget):
         ax = self.loss_chart.clear_and_get_axes()
         if tr_hist and val_hist:
             rounds = range(1, len(tr_hist) + 1)
-            ax.plot(rounds, tr_hist, color=THEME_COLORS["primary"], linewidth=1.8, label="Train LogLoss")
-            ax.plot(rounds, val_hist, color=THEME_COLORS["warning"], linewidth=1.8, label="Validation LogLoss")
+            ax.plot(rounds, tr_hist, color=THEME_COLORS["primary"], linewidth=2.0, label="Train LogLoss")
+            ax.plot(rounds, val_hist, color=THEME_COLORS["warning"], linewidth=2.0, label="Validation LogLoss")
             ax.set_xlabel("Boosting Round")
             ax.set_ylabel("LogLoss")
             ax.set_title("XGBoost Training vs. Validation LogLoss")
-            ax.legend(facecolor="#111C2E", edgecolor=THEME_COLORS["border"], labelcolor=THEME_COLORS["text_main"], fontsize=8.5)
+            ChartWidget.style_legend(ax, loc="upper right")
         self.loss_chart.draw()
 
         hp = meta.get("hyperparameters", {})

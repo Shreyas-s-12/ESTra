@@ -141,21 +141,23 @@ RESEARCH_DISCLAIMER: str = (
     "and must not be used as a substitute for professional clinical assessment."
 )
 
-# Dark Navy Healthcare Analytics Palette
+# Premium Light Healthcare Analytics Palette
 THEME_COLORS: Dict[str, str] = {
-    "bg_main": "#0B1220",
-    "bg_sidebar": "#111C2E",
-    "bg_card": "#172438",
-    "bg_card_alt": "#1D2D46",
-    "border": "#26364F",
-    "primary": "#3B82F6",
-    "primary_hover": "#2563EB",
-    "secondary": "#22D3EE",
-    "text_main": "#F8FAFC",
-    "text_secondary": "#94A3B8",
-    "success": "#22C55E",
-    "warning": "#F59E0B",
-    "danger": "#EF4444",
+    "bg_main": "#F7F9FC",
+    "bg_sidebar": "#FFFFFF",
+    "bg_card": "#FFFFFF",
+    "bg_card_alt": "#F1F5F9",
+    "border": "#E2E8F0",
+    "primary": "#2563EB",
+    "primary_hover": "#1D4ED8",
+    "secondary": "#3B82F6",
+    "light_blue": "#EFF6FF",
+    "text_main": "#1E293B",
+    "text_secondary": "#64748B",
+    "text_muted": "#94A3B8",
+    "success": "#16A34A",
+    "warning": "#D97706",
+    "danger": "#DC2626",
 }
 
 

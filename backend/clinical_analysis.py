@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import threading
 from typing import Any, Dict, List
 
 import numpy as np
@@ -20,11 +21,11 @@ from config import (
 )
 
 LOGGER = get_logger("ESTra.ClinicalAnalysis")
+_SAMPLE_COHORT_LOCK = threading.Lock()
 
 
 @lru_cache(maxsize=1)
-def load_sample_cohort_for_visuals(max_per_class: int = 800) -> pd.DataFrame:
-    """Load a stratified real-patient sample for responsive distribution & correlation charts."""
+def _load_sample_cohort_cached(max_per_class: int) -> pd.DataFrame:
     idx_df = get_patient_index()
     sep_df = idx_df[idx_df["sepsis_positive"] == 1]
     non_df = idx_df[idx_df["sepsis_positive"] == 0]
@@ -35,6 +36,12 @@ def load_sample_cohort_for_visuals(max_per_class: int = 800) -> pd.DataFrame:
 
     pairs = list(zip(combined["dataset"], combined["patient_id"]))
     return load_patients_batch(pairs)
+
+
+def load_sample_cohort_for_visuals(max_per_class: int = 800) -> pd.DataFrame:
+    """Thread-safe cached stratified real-patient sample for responsive distribution charts."""
+    with _SAMPLE_COHORT_LOCK:
+        return _load_sample_cohort_cached(max_per_class)
 
 
 def get_clinical_variable_overview() -> pd.DataFrame:

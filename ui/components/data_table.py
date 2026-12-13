@@ -1,4 +1,4 @@
-"""Pandas-backed QAbstractTableModel and spreadsheet-style QTableView for ESTra."""
+"""Pandas-backed QAbstractTableModel and light-theme spreadsheet QTableView."""
 
 from __future__ import annotations
 
@@ -16,10 +16,11 @@ from config import TARGET_COLUMN
 class PandasTableModel(QAbstractTableModel):
     """High-performance Qt table model backed by a Pandas DataFrame."""
 
-    MISSING_BG = QBrush(QColor(120, 80, 20, 65))
-    MISSING_FG = QBrush(QColor("#F59E0B"))
-    SEPSIS_BG = QBrush(QColor(185, 28, 28, 55))
-    NUM_FG = QBrush(QColor("#F8FAFC"))
+    # Subtle light-theme cell highlights
+    MISSING_BG = QBrush(QColor("#FEF3C7"))  # soft warm amber
+    MISSING_FG = QBrush(QColor("#B45309"))
+    SEPSIS_BG = QBrush(QColor("#FEE2E2"))   # soft rose highlight
+    NUM_FG = QBrush(QColor("#1E293B"))
 
     def __init__(
         self,
@@ -52,7 +53,11 @@ class PandasTableModel(QAbstractTableModel):
         if not self._df.empty:
             top_left = self.index(0, 0)
             bot_right = self.index(self.rowCount() - 1, self.columnCount() - 1)
-            self.dataChanged.emit(top_left, bot_right, [Qt.ItemDataRole.BackgroundRole, Qt.ItemDataRole.ForegroundRole])
+            self.dataChanged.emit(
+                top_left,
+                bot_right,
+                [Qt.ItemDataRole.BackgroundRole, Qt.ItemDataRole.ForegroundRole],
+            )
 
     def dataframe(self) -> pd.DataFrame:
         return self._df
@@ -130,7 +135,7 @@ class PandasTableModel(QAbstractTableModel):
 
 
 class DataTableView(QTableView):
-    """Configured spreadsheet-style QTableView with sorting, selection, and column controls."""
+    """Configured spreadsheet-style QTableView with clean borders, sorting, and resizing."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -143,7 +148,7 @@ class DataTableView(QTableView):
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.horizontalHeader().setStretchLastSection(False)
         self.horizontalHeader().setDefaultSectionSize(124)
-        self.verticalHeader().setDefaultSectionSize(26)
+        self.verticalHeader().setDefaultSectionSize(28)
 
     def apply_column_visibility(self, visible_columns: List[str]) -> None:
         """Show only columns present in `visible_columns`."""

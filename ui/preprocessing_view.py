@@ -1,4 +1,4 @@
-"""Data Preprocessing and Patient-Level Splitting page for ESTra."""
+"""Workflow-style Data Preprocessing & Patient-Level Splitting page (Premium Light Theme)."""
 
 from __future__ import annotations
 
@@ -12,12 +12,12 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTextEdit,
     QVBoxLayout,
@@ -34,10 +34,11 @@ from config import (
 )
 from ui.components.data_table import DataTableView, PandasTableModel
 from ui.components.metric_card import MetricCard
+from ui.styles import apply_card_shadow
 
 
 class PreprocessingPage(QWidget):
-    """Configure, validate, and execute patient-level splitting, imputation, and scaling."""
+    """5-step workflow page for validation, missingness handling, scaling, feature prep, and export."""
 
     status_message = pyqtSignal(str)
     preprocessing_completed = pyqtSignal(dict)
@@ -69,42 +70,86 @@ class PreprocessingPage(QWidget):
         self._build_ui()
         self._load_existing_status()
 
-    def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(12)
+    @staticmethod
+    def _make_step_card(step_num: str, title: str, description: str) -> tuple[QFrame, QVBoxLayout]:
+        card = QFrame()
+        card.setObjectName("Card")
+        apply_card_shadow(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
 
-        title = QLabel("Data Preprocessing & Patient-Level Splitting")
-        title.setStyleSheet(f"font-size: 16pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        hdr = QHBoxLayout()
+        badge = QLabel(step_num)
+        badge.setFixedWidth(56)
+        badge.setStyleSheet(
+            f"background-color: {THEME_COLORS['light_blue']}; color: {THEME_COLORS['primary']}; "
+            "border: 1px solid #DBEAFE; border-radius: 6px; padding: 3px 6px; font-size: 8pt; font-weight: 700;"
+        )
+        t_lbl = QLabel(title)
+        t_lbl.setStyleSheet(
+            f"font-size: 11pt; font-weight: 700; color: {THEME_COLORS['text_main']};"
+        )
+        hdr.addWidget(badge)
+        hdr.addWidget(t_lbl)
+        hdr.addStretch()
+        lay.addLayout(hdr)
+
+        d_lbl = QLabel(description)
+        d_lbl.setWordWrap(True)
+        d_lbl.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 9pt;")
+        lay.addWidget(d_lbl)
+        return card, lay
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        outer.addWidget(scroll)
+
+        content = QWidget()
+        scroll.setWidget(content)
+        root = QVBoxLayout(content)
+        root.setContentsMargins(24, 18, 24, 24)
+        root.setSpacing(14)
+
+        title = QLabel("Data Preprocessing Workflow")
+        title.setStyleSheet(f"font-size: 19pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
         sub = QLabel(
-            "Validates schema, splits patients (70% Train / 15% Val / 15% Test) with zero patient leakage, "
-            "and fits imputers & scalers strictly on training data."
+            "Configure reproducible patient-level splitting (70% Train / 15% Val / 15% Test), "
+            "patient-safe imputation, and train-only normalization."
         )
         sub.setWordWrap(True)
         sub.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 9.5pt;")
         root.addWidget(title)
         root.addWidget(sub)
 
-        # Configuration Panels
-        top_row = QHBoxLayout()
+        # Row 1: Step 1 (Data Validation & Split) | Step 2 (Missing-Value Handling)
+        row1 = QHBoxLayout()
+        row1.setSpacing(14)
 
-        # Left: Split & Cohort Config
-        grp_split = QGroupBox("1. Cohort && Patient-Level Split")
-        s_grid = QGridLayout(grp_split)
-        s_grid.setSpacing(8)
-
-        s_grid.addWidget(QLabel("Dataset Scope:"), 0, 0)
+        c1, l1 = self._make_step_card(
+            "STEP 1",
+            "Data Validation & Patient Split",
+            "Verifies column schema, binary SepsisLabel values, infinities, and splits cohorts by PatientID with zero leakage.",
+        )
+        g1 = QGridLayout()
+        g1.setSpacing(8)
+        g1.addWidget(QLabel("Dataset Scope:"), 0, 0)
         self.scope_combo = QComboBox()
         self.scope_combo.addItems(["Combined (A + B)", "Training Set A", "Training Set B"])
-        s_grid.addWidget(self.scope_combo, 0, 1)
+        g1.addWidget(self.scope_combo, 0, 1)
 
-        s_grid.addWidget(QLabel("Cohort Size:"), 1, 0)
+        g1.addWidget(QLabel("Cohort Size:"), 1, 0)
         self.sample_combo = QComboBox()
         self.sample_combo.addItems(list(self.SAMPLE_OPTIONS.keys()))
         self.sample_combo.setCurrentText("5,000 Patients (Stratified)")
-        s_grid.addWidget(self.sample_combo, 1, 1)
+        g1.addWidget(self.sample_combo, 1, 1)
 
-        s_grid.addWidget(QLabel("Train / Val / Test:"), 2, 0)
+        g1.addWidget(QLabel("Train / Val / Test:"), 2, 0)
         ratio_row = QHBoxLayout()
         self.train_spin = QDoubleSpinBox()
         self.train_spin.setRange(0.50, 0.85)
@@ -121,103 +166,138 @@ class PreprocessingPage(QWidget):
         ratio_row.addWidget(self.train_spin)
         ratio_row.addWidget(self.val_spin)
         ratio_row.addWidget(self.test_spin)
-        s_grid.addLayout(ratio_row, 2, 1)
+        g1.addLayout(ratio_row, 2, 1)
 
-        s_grid.addWidget(QLabel("Random Seed:"), 3, 0)
+        g1.addWidget(QLabel("Random Seed:"), 3, 0)
         self.seed_spin = QSpinBox()
         self.seed_spin.setRange(0, 99999)
         self.seed_spin.setValue(DEFAULT_RANDOM_SEED)
-        s_grid.addWidget(self.seed_spin, 3, 1)
+        g1.addWidget(self.seed_spin, 3, 1)
+        l1.addLayout(g1)
+        row1.addWidget(c1, 1)
 
-        top_row.addWidget(grp_split)
-
-        # Right: Imputation, Scaling & Feature Preparation
-        grp_prep = QGroupBox("2. Imputation, Normalization && Feature Prep")
-        p_grid = QGridLayout(grp_prep)
-        p_grid.setSpacing(8)
-
-        p_grid.addWidget(QLabel("Imputation Method:"), 0, 0)
+        c2, l2 = self._make_step_card(
+            "STEP 2",
+            "Missing-Value Handling",
+            "Imputation is fit strictly on the training split. Sequence forward-fill never crosses patient boundaries.",
+        )
+        g2 = QGridLayout()
+        g2.setSpacing(8)
+        g2.addWidget(QLabel("Imputation Method:"), 0, 0)
         self.impute_combo = QComboBox()
         self.impute_combo.addItems(list(self.IMPUTATION_OPTIONS.keys()))
-        p_grid.addWidget(self.impute_combo, 0, 1)
+        g2.addWidget(self.impute_combo, 0, 1)
 
-        p_grid.addWidget(QLabel("Scaling Method:"), 1, 0)
+        note2 = QLabel(
+            "High-missingness labs are retained intentionally rather than discarded blindly, "
+            "as measurement sparsity reflects clinical ordering patterns."
+        )
+        note2.setWordWrap(True)
+        note2.setStyleSheet(f"color: {THEME_COLORS['text_muted']}; font-size: 8.5pt;")
+        g2.addWidget(note2, 1, 0, 1, 2)
+        l2.addLayout(g2)
+        l2.addStretch()
+        row1.addWidget(c2, 1)
+        root.addLayout(row1)
+
+        # Row 2: Step 3 (Normalization) | Step 4 (Feature Preparation)
+        row2 = QHBoxLayout()
+        row2.setSpacing(14)
+
+        c3, l3 = self._make_step_card(
+            "STEP 3",
+            "Normalization",
+            "Optional feature scaling fitted strictly on training observations and applied to validation and test splits.",
+        )
+        g3 = QGridLayout()
+        g3.setSpacing(8)
+        g3.addWidget(QLabel("Scaling Method:"), 0, 0)
         self.scale_combo = QComboBox()
         self.scale_combo.addItems(list(self.SCALING_OPTIONS.keys()))
-        p_grid.addWidget(self.scale_combo, 1, 1)
+        g3.addWidget(self.scale_combo, 0, 1)
+        l3.addLayout(g3)
+        l3.addStretch()
+        row2.addWidget(c3, 1)
 
-        self.miss_ind_cb = QCheckBox("Add binary missingness indicators (<var>_isna)")
-        self.miss_ind_cb.setChecked(True)
-        p_grid.addWidget(self.miss_ind_cb, 2, 0, 1, 2)
-
-        note_lbl = QLabel(
-            "• Forward-fill occurs strictly within each PatientID (never across patients).\n"
-            "• SepsisLabel is excluded from predictors; imputer & scaler fit on train only."
+        c4, l4 = self._make_step_card(
+            "STEP 4",
+            "Feature Preparation",
+            "Separates the 40 clinical inputs from SepsisLabel while preserving PatientID and Hour metadata.",
         )
-        note_lbl.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 8.5pt;")
-        p_grid.addWidget(note_lbl, 3, 0, 1, 2)
+        self.miss_ind_cb = QCheckBox("Generate binary missingness indicators (<var>_isna)")
+        self.miss_ind_cb.setChecked(True)
+        l4.addWidget(self.miss_ind_cb)
+        note4 = QLabel("Target leakage guard enabled: SepsisLabel is verified absent from all model input matrices.")
+        note4.setWordWrap(True)
+        note4.setStyleSheet(f"color: {THEME_COLORS['text_muted']}; font-size: 8.5pt;")
+        l4.addWidget(note4)
+        l4.addStretch()
+        row2.addWidget(c4, 1)
+        root.addLayout(row2)
 
-        top_row.addWidget(grp_prep)
-        root.addLayout(top_row)
-
-        # Action Bar + Progress
-        act_card = QFrame()
-        act_card.setObjectName("Card")
-        act_layout = QHBoxLayout(act_card)
-        act_layout.setContentsMargins(12, 10, 12, 10)
-        act_layout.setSpacing(10)
-
-        self.run_btn = QPushButton("Run Validation && Preprocessing")
+        # Step 5: Processed Dataset & Execution
+        c5, l5 = self._make_step_card(
+            "STEP 5",
+            "Processed Dataset & Saved Pipeline",
+            "Run the end-to-end preprocessing pipeline to generate reusable Joblib transformers and split tensors.",
+        )
+        act_row = QHBoxLayout()
+        act_row.setSpacing(10)
+        self.run_btn = QPushButton("Start Preprocessing")
         self.run_btn.setObjectName("PrimaryBtn")
         self.run_btn.clicked.connect(self._on_run)
-        act_layout.addWidget(self.run_btn)
+        act_row.addWidget(self.run_btn)
 
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.setObjectName("DangerBtn")
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._on_cancel)
-        act_layout.addWidget(self.cancel_btn)
+        act_row.addWidget(self.cancel_btn)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        act_layout.addWidget(self.progress_bar, 1)
+        act_row.addWidget(self.progress_bar, 1)
 
         self.progress_lbl = QLabel("Idle")
         self.progress_lbl.setMinimumWidth(220)
-        self.progress_lbl.setStyleSheet(f"color: {THEME_COLORS['secondary']};")
-        act_layout.addWidget(self.progress_lbl)
-        root.addWidget(act_card)
+        self.progress_lbl.setStyleSheet(
+            f"background-color: {THEME_COLORS['light_blue']}; color: {THEME_COLORS['primary']}; "
+            "border: 1px solid #DBEAFE; border-radius: 10px; padding: 4px 10px; font-weight: 600;"
+        )
+        act_row.addWidget(self.progress_lbl)
+        l5.addLayout(act_row)
 
-        # KPI Summary Cards
         kpi_row = QHBoxLayout()
-        self.card_train = MetricCard("Train Split", "--", "Patients & hours", THEME_COLORS["primary"])
-        self.card_val = MetricCard("Validation Split", "--", "Patients & hours", THEME_COLORS["secondary"])
-        self.card_test = MetricCard("Test Split (Untouched)", "--", "Patients & hours", THEME_COLORS["success"])
-        self.card_feats = MetricCard("Model Input Features", "--", "Excl. SepsisLabel", "#A78BFA")
+        kpi_row.setSpacing(12)
+        self.card_train = MetricCard("Train Split", "--", "Patients & hours", THEME_COLORS["primary"], "users", THEME_COLORS["light_blue"])
+        self.card_val = MetricCard("Validation Split", "--", "Patients & hours", THEME_COLORS["secondary"], "database", THEME_COLORS["light_blue"])
+        self.card_test = MetricCard("Test Split (Untouched)", "--", "Patients & hours", THEME_COLORS["success"], "check", "#F0FDF4")
+        self.card_feats = MetricCard("Model Input Features", "--", "Excl. SepsisLabel", THEME_COLORS["primary"], "preprocessing", THEME_COLORS["light_blue"])
         for c in (self.card_train, self.card_val, self.card_test, self.card_feats):
-            c.setMinimumHeight(82)
             kpi_row.addWidget(c)
-        root.addLayout(kpi_row)
+        l5.addLayout(kpi_row)
 
-        # Validation Summary Table + Artifact Log
         self.val_model = PandasTableModel(highlight_missing=False, highlight_sepsis=False)
         self.val_table = DataTableView()
         self.val_table.setModel(self.val_model)
-        self.val_table.setMaximumHeight(170)
-        root.addWidget(self.val_table)
+        self.val_table.setMinimumHeight(140)
+        self.val_table.setMaximumHeight(175)
+        l5.addWidget(self.val_table)
 
         self.log_box = QTextEdit()
         self.log_box.setReadOnly(True)
-        self.log_box.setMaximumHeight(120)
-        root.addWidget(self.log_box)
+        self.log_box.setMaximumHeight(105)
+        l5.addWidget(self.log_box)
+
+        root.addWidget(c5)
 
     def _load_existing_status(self) -> None:
         if PREPROCESSING_PIPELINE_PATH.is_file() and PREPROCESSED_SPLITS_CACHE_PATH.is_file():
             try:
                 _, meta = load_preprocessing_pipeline()
                 self._populate_results(meta)
-                self.progress_lbl.setText("Saved pipeline loaded")
+                self.progress_lbl.setText("Saved pipeline ready")
             except Exception:  # noqa: BLE001
                 pass
 

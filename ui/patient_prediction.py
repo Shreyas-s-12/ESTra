@@ -1,4 +1,4 @@
-"""Patient-Level Prediction page using the saved preprocessing pipeline and XGBoost model."""
+"""Patient-Level Prediction page in Premium Light Theme."""
 
 from __future__ import annotations
 
@@ -17,11 +17,13 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from backend.data_loader import load_patient_df
 from backend.dataset_manager import filter_patient_index
 from backend.export_manager import export_dataframe_csv
 from backend.prediction import predict_for_patient
@@ -30,6 +32,7 @@ from config import PREDICTIONS_DIR, RESEARCH_DISCLAIMER, THEME_COLORS
 from ui.components.chart_widget import ChartWidget
 from ui.components.data_table import DataTableView, PandasTableModel
 from ui.components.metric_card import MetricCard
+from ui.styles import apply_card_shadow
 
 
 class PatientPredictionPage(QWidget):
@@ -44,33 +47,44 @@ class PatientPredictionPage(QWidget):
         self._build_ui()
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        outer.addWidget(scroll)
+
+        content = QWidget()
+        scroll.setWidget(content)
+        root = QVBoxLayout(content)
+        root.setContentsMargins(24, 18, 24, 24)
+        root.setSpacing(12)
 
         title = QLabel("Patient-Level Prediction")
-        title.setStyleSheet(f"font-size: 16pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        title.setStyleSheet(f"font-size: 19pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
         root.addWidget(title)
 
-        # Mandatory Academic Research Disclaimer Banner
+        # Light Amber Research Disclaimer Banner
         disc = QFrame()
         disc.setStyleSheet(
-            f"background-color: #2A1F0A; border: 1px solid {THEME_COLORS['warning']}; "
-            "border-left: 4px solid #F59E0B; border-radius: 6px; padding: 8px;"
+            f"background-color: #FFFBEB; border: 1px solid #FDE68A; "
+            f"border-left: 4px solid {THEME_COLORS['warning']}; border-radius: 8px; padding: 8px;"
         )
         disc_layout = QHBoxLayout(disc)
-        disc_layout.setContentsMargins(8, 4, 8, 4)
+        disc_layout.setContentsMargins(8, 2, 8, 2)
         disc_lbl = QLabel(RESEARCH_DISCLAIMER)
         disc_lbl.setWordWrap(True)
-        disc_lbl.setStyleSheet("color: #FDE68A; font-size: 9pt; font-weight: 600; background: transparent;")
+        disc_lbl.setStyleSheet("color: #92400E; font-size: 9pt; font-weight: 600; background: transparent;")
         disc_layout.addWidget(disc_lbl)
         root.addWidget(disc)
 
-        # Controls Bar (2 compact rows so buttons never clip)
+        # Controls Card (2 clean rows)
         ctrl = QFrame()
         ctrl.setObjectName("Card")
+        apply_card_shadow(ctrl)
         ctrl_outer = QVBoxLayout(ctrl)
-        ctrl_outer.setContentsMargins(12, 10, 12, 10)
+        ctrl_outer.setContentsMargins(14, 12, 14, 12)
         ctrl_outer.setSpacing(8)
 
         row1 = QHBoxLayout()
@@ -85,6 +99,10 @@ class PatientPredictionPage(QWidget):
         self.pid_edit.setPlaceholderText("e.g. p000009 or p100013")
         self.pid_edit.setMaximumWidth(150)
         row1.addWidget(self.pid_edit)
+
+        self.load_only_btn = QPushButton("Load Patient")
+        self.load_only_btn.clicked.connect(self._on_load_patient_only)
+        row1.addWidget(self.load_only_btn)
 
         self.pick_sep_btn = QPushButton("Sample Sepsis Patient")
         self.pick_sep_btn.clicked.connect(lambda: self._pick_sample(True))
@@ -104,7 +122,7 @@ class PatientPredictionPage(QWidget):
         self.thresh_spin.setValue(0.50)
         row2.addWidget(self.thresh_spin)
 
-        self.run_btn = QPushButton("Load && Run Prediction")
+        self.run_btn = QPushButton("Run Prediction")
         self.run_btn.setObjectName("PrimaryBtn")
         self.run_btn.clicked.connect(self._on_run_prediction)
         row2.addWidget(self.run_btn)
@@ -120,34 +138,41 @@ class PatientPredictionPage(QWidget):
 
         # KPI Cards
         kpi_row = QHBoxLayout()
-        self.c_pid = MetricCard("Patient ID", "--", "Dataset", THEME_COLORS["primary"])
-        self.c_max_p = MetricCard("Max Predicted Probability", "--", "Mean probability", THEME_COLORS["warning"])
-        self.c_pos_h = MetricCard("Hours >= Threshold", "--", "Configured threshold", THEME_COLORS["danger"])
-        self.c_actual = MetricCard("Actual SepsisLabel=1 Hours", "--", "Retrospective label", THEME_COLORS["secondary"])
+        kpi_row.setSpacing(12)
+        self.c_pid = MetricCard("Patient ID", "--", "Dataset", THEME_COLORS["primary"], "prediction", THEME_COLORS["light_blue"])
+        self.c_max_p = MetricCard("Max Predicted Probability", "--", "Mean probability", THEME_COLORS["warning"], "pulse", "#FFFBEB")
+        self.c_pos_h = MetricCard("Hours >= Threshold", "--", "Configured threshold", THEME_COLORS["danger"], "alert", "#FEF2F2")
+        self.c_actual = MetricCard("Actual SepsisLabel=1 Hours", "--", "Retrospective label", THEME_COLORS["success"], "check", "#F0FDF4")
         for c in (self.c_pid, self.c_max_p, self.c_pos_h, self.c_actual):
-            c.setMinimumHeight(82)
+            c.setMinimumHeight(88)
             kpi_row.addWidget(c)
         root.addLayout(kpi_row)
 
-        # Tabs: Risk Probability Chart + Predictions Table | Patient Clinical Variables
+        # Tabs: Hourly Predictions & Risk Trend | Patient Clinical Variables
         tabs = QTabWidget()
 
         tab_pred = QWidget()
         pred_layout = QVBoxLayout(tab_pred)
-        self.prob_chart = ChartWidget((10.5, 3.3))
-        pred_layout.addWidget(self.prob_chart, 1)
+        pred_layout.setContentsMargins(10, 10, 10, 10)
+        pred_layout.setSpacing(10)
+        self.prob_chart = ChartWidget((10.5, 3.4))
+        self.prob_chart.setMinimumHeight(290)
+        pred_layout.addWidget(self.prob_chart)
 
         self.pred_model = PandasTableModel(highlight_missing=False, highlight_sepsis=True)
         self.pred_table = DataTableView()
         self.pred_table.setModel(self.pred_model)
-        pred_layout.addWidget(self.pred_table, 1)
+        self.pred_table.setMinimumHeight(250)
+        pred_layout.addWidget(self.pred_table)
         tabs.addTab(tab_pred, "Hourly Predictions && Risk Trend")
 
         tab_clin = QWidget()
         clin_layout = QVBoxLayout(tab_clin)
+        clin_layout.setContentsMargins(10, 10, 10, 10)
         self.clin_model = PandasTableModel(highlight_missing=True, highlight_sepsis=True)
         self.clin_table = DataTableView()
         self.clin_table.setModel(self.clin_model)
+        self.clin_table.setMinimumHeight(480)
         clin_layout.addWidget(self.clin_table)
         tabs.addTab(tab_clin, "Patient Clinical Variables")
 
@@ -162,6 +187,29 @@ class PatientPredictionPage(QWidget):
             self.pid_edit.setText(str(sample_row["patient_id"]))
             self._on_run_prediction()
 
+    def _on_load_patient_only(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        ds = self.ds_combo.currentText()
+        pid = self.pid_edit.text().strip()
+        if not pid:
+            QMessageBox.information(self, "Patient ID Required", "Please enter a valid Patient ID.")
+            return
+        self.load_only_btn.setEnabled(False)
+        self.status_message.emit(f"Loading patient {pid} ({ds})...")
+        self._worker = WorkerThread(load_patient_df, ds, pid, include_metadata=True)
+        self._worker.finished_result.connect(self._on_patient_only_loaded)
+        self._worker.failed.connect(self._on_failed)
+        self._worker.start()
+
+    def _on_patient_only_loaded(self, pat_df: pd.DataFrame) -> None:
+        self.load_only_btn.setEnabled(True)
+        pid = str(pat_df["PatientID"].iloc[0])
+        ds = str(pat_df["Dataset"].iloc[0])
+        self.c_pid.set_value(pid, f"{ds} ({len(pat_df)} hrs)")
+        self.clin_model.set_dataframe(pat_df)
+        self.status_message.emit(f"Loaded {pid} clinical observations ({len(pat_df)} hrs). Click 'Run Prediction' to score.")
+
     def _on_run_prediction(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
@@ -173,6 +221,7 @@ class PatientPredictionPage(QWidget):
         thresh = self.thresh_spin.value()
 
         self.run_btn.setEnabled(False)
+        self.load_only_btn.setEnabled(False)
         self.status_message.emit(f"Running XGBoost prediction for {pid} ({ds})...")
 
         self._worker = WorkerThread(predict_for_patient, ds, pid, threshold=thresh, save_csv=False)
@@ -182,6 +231,7 @@ class PatientPredictionPage(QWidget):
 
     def _on_prediction_ready(self, res: Dict[str, Any]) -> None:
         self.run_btn.setEnabled(True)
+        self.load_only_btn.setEnabled(True)
         self._last_result = res
         pred_df: pd.DataFrame = res["predictions_df"]
         pat_df: pd.DataFrame = res["patient_df"]
@@ -208,6 +258,7 @@ class PatientPredictionPage(QWidget):
 
     def _on_failed(self, err: str) -> None:
         self.run_btn.setEnabled(True)
+        self.load_only_btn.setEnabled(True)
         first = err.strip().splitlines()[0]
         QMessageBox.warning(self, "Prediction Error", first)
 
@@ -217,8 +268,8 @@ class PatientPredictionPage(QWidget):
 
         hours = df["Hour"].to_numpy()
         probs = df["PredictedProbability"].to_numpy()
-        ax.plot(hours, probs, marker="o", markersize=3.5, linewidth=2.0, color=THEME_COLORS["secondary"], label="Predicted Probability")
-        ax.axhline(res["threshold"], linestyle="--", color=THEME_COLORS["warning"], linewidth=1.3, label=f"Threshold ({res['threshold']:.2f})")
+        ax.plot(hours, probs, marker="o", markersize=3.5, linewidth=2.2, color=THEME_COLORS["primary"], label="Predicted Probability")
+        ax.axhline(res["threshold"], linestyle="--", color=THEME_COLORS["warning"], linewidth=1.4, label=f"Threshold ({res['threshold']:.2f})")
 
         if "ActualSepsisLabel" in df.columns:
             sep_mask = df["ActualSepsisLabel"].to_numpy() == 1
@@ -229,7 +280,7 @@ class PatientPredictionPage(QWidget):
                     1,
                     where=sep_mask,
                     color=THEME_COLORS["danger"],
-                    alpha=0.22,
+                    alpha=0.14,
                     label="Actual SepsisLabel=1 (Retrospective)",
                 )
 
@@ -237,7 +288,7 @@ class PatientPredictionPage(QWidget):
         ax.set_title(f"Patient {res['patient_id']} ({res['dataset']}) — Hourly Predicted Sepsis Risk Probability")
         ax.set_xlabel("ICU Hour")
         ax.set_ylabel("Predicted Probability")
-        ax.legend(facecolor="#111C2E", edgecolor=THEME_COLORS["border"], labelcolor=THEME_COLORS["text_main"], fontsize=8.5, loc="upper left")
+        ChartWidget.style_legend(ax, loc="upper left")
         self.prob_chart.draw()
 
     def _on_export_csv(self) -> None:

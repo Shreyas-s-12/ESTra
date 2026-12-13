@@ -31,6 +31,7 @@ from backend.utils import WorkerThread
 from config import CLINICAL_COLUMNS, THEME_COLORS
 from ui.components.chart_widget import ChartWidget
 from ui.components.data_table import DataTableView, PandasTableModel
+from ui.styles import apply_card_shadow
 
 
 class ClinicalAnalysisPage(QWidget):
@@ -54,14 +55,15 @@ class ClinicalAnalysisPage(QWidget):
         # Header
         hdr = QHBoxLayout()
         t_col = QVBoxLayout()
-        title = QLabel("Clinical Variable Analysis (40 Predictors)")
-        title.setStyleSheet(f"font-size: 16pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        t_col.setSpacing(2)
+        title = QLabel("Clinical Variable Analysis")
+        title.setStyleSheet(f"font-size: 19pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
         sub = QLabel(
             "Inspect variable availability, summary statistics, Sepsis vs Non-Sepsis distributions, correlations, and patient hourly trends. "
             "Note: Availability and statistical association do not establish causal or ML predictive importance."
         )
         sub.setWordWrap(True)
-        sub.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 9pt;")
+        sub.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 9.5pt;")
         t_col.addWidget(title)
         t_col.addWidget(sub)
         hdr.addLayout(t_col)
@@ -70,8 +72,9 @@ class ClinicalAnalysisPage(QWidget):
         # Variable & Trend Controls
         ctrl = QFrame()
         ctrl.setObjectName("Card")
+        apply_card_shadow(ctrl)
         ctrl_layout = QHBoxLayout(ctrl)
-        ctrl_layout.setContentsMargins(12, 10, 12, 10)
+        ctrl_layout.setContentsMargins(14, 10, 14, 10)
         ctrl_layout.setSpacing(10)
 
         ctrl_layout.addWidget(QLabel("Select Variable:"))
@@ -87,7 +90,7 @@ class ClinicalAnalysisPage(QWidget):
 
         ctrl_layout.addWidget(QLabel("Patient ID:"))
         self.trend_pid_edit = QLineEdit("p000009")
-        self.trend_pid_edit.setMaximumWidth(120)
+        self.trend_pid_edit.setFixedWidth(115)
         ctrl_layout.addWidget(self.trend_pid_edit)
 
         self.update_trend_btn = QPushButton("Update Trend")
@@ -97,7 +100,7 @@ class ClinicalAnalysisPage(QWidget):
 
         ctrl_layout.addStretch()
         self.var_stats_lbl = QLabel("Loading variable overview...")
-        self.var_stats_lbl.setStyleSheet(f"color: {THEME_COLORS['secondary']}; font-weight: 600;")
+        self.var_stats_lbl.setStyleSheet(f"color: {THEME_COLORS['primary']}; font-weight: 600;")
         ctrl_layout.addWidget(self.var_stats_lbl)
         root.addWidget(ctrl)
 
@@ -203,9 +206,9 @@ class ClinicalAnalysisPage(QWidget):
                 lo, hi = float(np.min(n_vals)), float(np.max(n_vals)) + 1e-6
             s_c = s_vals[(s_vals >= lo) & (s_vals <= hi)]
             n_c = n_vals[(n_vals >= lo) & (n_vals <= hi)]
-            ax1.hist(n_c, bins=30, density=True, alpha=0.55, color=THEME_COLORS["secondary"], label=f"SepsisLabel=0 (n={len(n_vals):,})")
-            ax1.hist(s_c, bins=30, density=True, alpha=0.55, color=THEME_COLORS["danger"], label=f"SepsisLabel=1 (n={len(s_vals):,})")
-            ax1.legend(facecolor="#111C2E", edgecolor=THEME_COLORS["border"], labelcolor=THEME_COLORS["text_main"], fontsize=8)
+            ax1.hist(n_c, bins=30, density=True, alpha=0.55, color=THEME_COLORS["primary"], label=f"SepsisLabel=0 (n={len(n_vals):,})")
+            ax1.hist(s_c, bins=30, density=True, alpha=0.50, color=THEME_COLORS["danger"], label=f"SepsisLabel=1 (n={len(s_vals):,})")
+            ChartWidget.style_legend(ax1, loc="upper right", fontsize=8)
         else:
             ax1.text(0.5, 0.5, "Insufficient observations in sample", ha="center", va="center", color=THEME_COLORS["text_secondary"])
         ax1.set_title(f"{var} — Sepsis vs. Non-Sepsis Distribution")
@@ -253,18 +256,18 @@ class ClinicalAnalysisPage(QWidget):
         ax = self.chart_trend.clear_and_get_axes()
         valid = df_t.dropna(subset=[var])
         if not valid.empty:
-            ax.plot(valid["Hour"], valid[var], marker="o", markersize=4, linewidth=1.8, color=THEME_COLORS["secondary"], label=var)
+            ax.plot(valid["Hour"], valid[var], marker="o", markersize=4, linewidth=2.0, color=THEME_COLORS["primary"], label=var)
         else:
             ax.text(0.5, 0.5, f"No recorded {var} values for {pid}", ha="center", va="center", color=THEME_COLORS["text_secondary"])
 
         sep_rows = df_t[df_t["SepsisLabel"] == 1]
         if not sep_rows.empty:
-            ax.axvspan(sep_rows["Hour"].min(), sep_rows["Hour"].max(), color=THEME_COLORS["danger"], alpha=0.22, label="SepsisLabel=1 Window")
+            ax.axvspan(sep_rows["Hour"].min(), sep_rows["Hour"].max(), color=THEME_COLORS["danger"], alpha=0.14, label="SepsisLabel=1 Window")
 
         ax.set_title(f"Patient {pid} ({ds}) — {var} Hourly Trajectory")
         ax.set_xlabel("ICU Hour")
         ax.set_ylabel(var)
-        ax.legend(facecolor="#111C2E", edgecolor=THEME_COLORS["border"], labelcolor=THEME_COLORS["text_main"], fontsize=8)
+        ChartWidget.style_legend(ax, loc="best", fontsize=8)
         self.chart_trend.draw()
 
     def _render_missing_chart(self) -> None:
@@ -272,7 +275,7 @@ class ClinicalAnalysisPage(QWidget):
             return
         ax = self.chart_missing.clear_and_get_axes()
         ordered = self._overview_df.sort_values("Missing %", ascending=True).tail(24)
-        ax.barh(ordered["Variable"], ordered["Missing %"], color=THEME_COLORS["warning"], alpha=0.9)
+        ax.barh(ordered["Variable"], ordered["Missing %"], color=THEME_COLORS["primary"], alpha=0.88)
         ax.set_xlim(0, 105)
         ax.set_title("Top 24 Variables by Missing Percentage")
         ax.set_xlabel("Missing Observations (%)")
