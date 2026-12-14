@@ -11,8 +11,24 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parent
 DATASET_DIR: Path = PROJECT_ROOT / "dataset"
 RAW_DIR: Path = DATASET_DIR / "raw"
 PROCESSED_DIR: Path = DATASET_DIR / "processed"
+SPLITS_DIR: Path = DATASET_DIR / "splits"
 SAMPLE_DIR: Path = DATASET_DIR / "sample"
 DATASET_REPORTS_DIR: Path = DATASET_DIR / "reports"
+
+PROCESSED_TRAIN_DIR: Path = PROCESSED_DIR / "training"
+PROCESSED_VAL_DIR: Path = PROCESSED_DIR / "validation"
+PROCESSED_TEST_DIR: Path = PROCESSED_DIR / "testing"
+
+SPLITS_TRAIN_DIR: Path = SPLITS_DIR / "training"
+SPLITS_TRAIN_A_DIR: Path = SPLITS_TRAIN_DIR / "training_setA"
+SPLITS_TRAIN_B_DIR: Path = SPLITS_TRAIN_DIR / "training_setB"
+SPLITS_TEST_DIR: Path = SPLITS_DIR / "testing"
+SPLITS_TEST_A_DIR: Path = SPLITS_TEST_DIR / "training_setA"
+SPLITS_TEST_B_DIR: Path = SPLITS_TEST_DIR / "training_setB"
+SPLITS_METADATA_DIR: Path = SPLITS_DIR / "metadata"
+SPLIT_ASSIGNMENTS_CSV: Path = SPLITS_METADATA_DIR / "split_assignments.csv"
+SPLIT_SUMMARY_CSV: Path = SPLITS_METADATA_DIR / "split_summary.csv"
+SPLIT_METADATA_JSON: Path = SPLITS_METADATA_DIR / "split_metadata.json"
 
 # Application directories
 BACKEND_DIR: Path = PROJECT_ROOT / "backend"
@@ -20,6 +36,7 @@ UI_DIR: Path = PROJECT_ROOT / "ui"
 MODELS_DIR: Path = PROJECT_ROOT / "models"
 SAVED_MODELS_DIR: Path = MODELS_DIR / "saved"
 MODEL_METADATA_DIR: Path = MODELS_DIR / "metadata"
+PREPROCESSING_ARTIFACTS_DIR: Path = MODELS_DIR / "preprocessing"
 
 RESULTS_DIR: Path = PROJECT_ROOT / "results"
 FIGURES_DIR: Path = RESULTS_DIR / "figures"
@@ -95,13 +112,14 @@ VARIABLE_CATEGORIES: Dict[str, str] = {
     **{c: "Demographic & ICU" for c in DEMOGRAPHIC_ICU_COLUMNS},
 }
 
-# Reproducibility & Split defaults
+# Reproducibility & Primary 70:30 Split defaults
 DEFAULT_RANDOM_SEED: int = 42
 DEFAULT_SPLIT_RATIOS: Dict[str, float] = {
     "train": 0.70,
-    "val": 0.15,
-    "test": 0.15,
+    "test": 0.30,
 }
+INTERNAL_VAL_RATIO_FROM_TRAIN: float = 0.15  # Training-only early-stopping subset (never from test)
+SPLIT_RATIO_TOLERANCE: float = 1e-4
 
 # Initial XGBoost baseline hyperparameters
 DEFAULT_XGBOOST_PARAMS: Dict[str, object] = {
@@ -120,40 +138,68 @@ DEFAULT_XGBOOST_PARAMS: Dict[str, object] = {
 PREPROCESSING_PIPELINE_PATH: Path = SAVED_MODELS_DIR / "preprocessing_pipeline.joblib"
 PREPROCESSING_METADATA_PATH: Path = MODEL_METADATA_DIR / "preprocessing_metadata.json"
 PREPROCESSED_SPLITS_CACHE_PATH: Path = SAVED_MODELS_DIR / "preprocessed_splits.joblib"
+IMPUTER_PATH: Path = PREPROCESSING_ARTIFACTS_DIR / "imputer.joblib"
+SCALER_PATH: Path = PREPROCESSING_ARTIFACTS_DIR / "scaler.joblib"
+FEATURE_NAMES_PATH: Path = PREPROCESSING_ARTIFACTS_DIR / "feature_names.json"
+PREPROCESSING_META_PATH: Path = PREPROCESSING_ARTIFACTS_DIR / "preprocessing_metadata.json"
 PATIENT_SPLITS_PATH: Path = MODEL_METADATA_DIR / "patient_splits.csv"
 XGBOOST_MODEL_PATH: Path = SAVED_MODELS_DIR / "estra_xgboost_model.joblib"
 XGBOOST_NATIVE_PATH: Path = SAVED_MODELS_DIR / "estra_xgboost_model.json"
 MODEL_METADATA_PATH: Path = MODEL_METADATA_DIR / "model_metadata.json"
 EVALUATION_METRICS_JSON: Path = METRICS_DIR / "evaluation_metrics.json"
 EVALUATION_METRICS_CSV: Path = METRICS_DIR / "evaluation_metrics.csv"
+MODEL_EVAL_REPORT_TXT: Path = REPORTS_DIR / "model_evaluation_report.txt"
+CONFUSION_MATRIX_PNG: Path = FIGURES_DIR / "confusion_matrix.png"
+ROC_CURVE_PNG: Path = FIGURES_DIR / "roc_curve.png"
+PR_CURVE_PNG: Path = FIGURES_DIR / "precision_recall_curve.png"
+FEATURE_IMPORTANCE_PNG: Path = FIGURES_DIR / "feature_importance.png"
+ERRORS_LOG_PATH: Path = LOGS_DIR / "estra_errors.log"
+
+# Preprocessing & Missing-Value Reports
+INITIAL_MISSING_CSV: Path = REPORTS_DIR / "initial_missing_values.csv"
+INITIAL_MISSING_XLSX: Path = REPORTS_DIR / "initial_missing_values.xlsx"
+INITIAL_MISSING_PNG: Path = FIGURES_DIR / "initial_missing_values.png"
+BEFORE_AFTER_MISSING_PNG: Path = FIGURES_DIR / "missing_values_before_after.png"
+PREPROCESSING_REPORT_XLSX: Path = DATASET_REPORTS_DIR / "preprocessing_report.xlsx"
+PREPROCESSING_REPORT_CSV: Path = DATASET_REPORTS_DIR / "preprocessing_report.csv"
+PREPROCESSING_SUMMARY_TXT: Path = REPORTS_DIR / "preprocessing_summary.txt"
 
 # Existing precomputed reports (used for fast startup verification when up to date)
 EXISTING_DATASET_SUMMARY_CSV: Path = DATASET_REPORTS_DIR / "dataset_summary.csv"
 EXISTING_PATIENT_SUMMARY_CSV: Path = DATASET_REPORTS_DIR / "patient_summary.csv"
 EXISTING_CLINICAL_SUMMARY_CSV: Path = RESULTS_DIR / "clinical_variable_summary.csv"
 
+# Canonical centralized model verification states
+MODEL_STATUS_NOT_TRAINED: str = "MODEL NOT TRAINED"
+MODEL_STATUS_SAVED: str = "MODEL SAVED"
+MODEL_STATUS_VERIFIED: str = "MODEL VERIFIED"
+MODEL_STATUS_UNAVAILABLE: str = "MODEL UNAVAILABLE"
+
 # Application metadata & disclaimer
 APP_NAME: str = "ESTra"
+APP_VERSION: str = "v1.0.0"
 APP_TITLE: str = "ESTra — Early Sepsis Detection Using Clinical Time-Series Data"
-APP_SUBTITLE: str = "Clinical Dataset Analysis and Machine Learning Research Platform"
+APP_SUBTITLE: str = "Clinical Intelligence Platform"
 RESEARCH_DISCLAIMER: str = (
-    "ESTra is an academic research prototype. Its predictions are not a medical diagnosis "
+    "ESTra is an academic research prototype. Predictions are not medical diagnoses "
     "and must not be used as a substitute for professional clinical assessment."
 )
 
-# Premium Light Healthcare Analytics Palette
+# Futuristic Clinical Intelligence Light Palette
 THEME_COLORS: Dict[str, str] = {
-    "bg_main": "#F7F9FC",
+    "bg_main": "#F4F7FB",
     "bg_sidebar": "#FFFFFF",
     "bg_card": "#FFFFFF",
-    "bg_card_alt": "#F1F5F9",
+    "bg_card_alt": "#F8FAFC",
     "border": "#E2E8F0",
     "primary": "#2563EB",
     "primary_hover": "#1D4ED8",
     "secondary": "#3B82F6",
+    "cyan": "#06B6D4",
     "light_blue": "#EFF6FF",
-    "text_main": "#1E293B",
-    "text_secondary": "#64748B",
+    "light_cyan": "#ECFEFF",
+    "text_main": "#0F172A",
+    "text_secondary": "#475569",
     "text_muted": "#94A3B8",
     "success": "#16A34A",
     "warning": "#D97706",
@@ -164,8 +210,17 @@ THEME_COLORS: Dict[str, str] = {
 def ensure_app_directories() -> None:
     """Create all required application directories if missing (non-destructive)."""
     for directory in (
+        PROCESSED_TRAIN_DIR,
+        PROCESSED_TEST_DIR,
+        SPLITS_TRAIN_A_DIR,
+        SPLITS_TRAIN_B_DIR,
+        SPLITS_TEST_A_DIR,
+        SPLITS_TEST_B_DIR,
+        SPLITS_METADATA_DIR,
         SAVED_MODELS_DIR,
         MODEL_METADATA_DIR,
+        PREPROCESSING_ARTIFACTS_DIR,
+        DATASET_REPORTS_DIR,
         RESULTS_DIR,
         FIGURES_DIR,
         METRICS_DIR,

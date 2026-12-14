@@ -9,11 +9,11 @@ from typing import Any, Callable
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from config import LOGS_DIR, ensure_app_directories
+from config import ERRORS_LOG_PATH, LOGS_DIR, ensure_app_directories
 
 
 def get_logger(name: str = "ESTra") -> logging.Logger:
-    """Return a configured logger writing to logs/estra.log and console."""
+    """Return a configured logger writing info logs to logs/estra.log and tracebacks to logs/estra_errors.log."""
     ensure_app_directories()
     logger = logging.getLogger(name)
     if not logger.handlers:
@@ -26,6 +26,11 @@ def get_logger(name: str = "ESTra") -> logging.Logger:
         file_handler.setFormatter(fmt)
         logger.addHandler(file_handler)
 
+        err_handler = logging.FileHandler(ERRORS_LOG_PATH, encoding="utf-8")
+        err_handler.setLevel(logging.ERROR)
+        err_handler.setFormatter(fmt)
+        logger.addHandler(err_handler)
+
         stream_handler = logging.StreamHandler()
         stream_handler.setFormatter(fmt)
         logger.addHandler(stream_handler)
@@ -33,9 +38,13 @@ def get_logger(name: str = "ESTra") -> logging.Logger:
 
 
 class WorkerThread(QThread):
-    """Generic reusable QThread worker with progress reporting and cooperative cancellation."""
+    """Generic reusable QThread worker with progress, log messages, and safe error reporting.
+
+    Never pass the WorkerThread instance itself into pickle/Joblib serialization targets.
+    """
 
     progress_changed = pyqtSignal(int, str)
+    log_message = pyqtSignal(str)
     finished_result = pyqtSignal(object)
     failed = pyqtSignal(str)
 
@@ -58,8 +67,12 @@ class WorkerThread(QThread):
         self.stop_event.set()
 
     def report_progress(self, pct: int, message: str = "") -> None:
-        """Emit progress safely from worker thread to GUI thread."""
-        self.progress_changed.emit(max(0, min(100, int(pct))), str(message))
+        """Emit progress safely from worker thread to GUI thread via queued Qt signals."""
+        clean_pct = max(0, min(100, int(pct)))
+        msg_str = str(message)
+        self.progress_changed.emit(clean_pct, msg_str)
+        if msg_str:
+            self.log_message.emit(msg_str)
 
     def run(self) -> None:
         try:
@@ -76,4 +89,5 @@ class WorkerThread(QThread):
         except Exception as exc:  # noqa: BLE001
             tb = traceback.format_exc()
             get_logger("ESTra.Worker").error("Background task failed: %s\n%s", exc, tb)
-            self.failed.emit(f"{exc}\n\n{tb}")
+            concise = str(exc).strip() or f"{type(exc).__name__} (see logs/estra_errors.log for full traceback)"
+            self.failed.emit(f"{concise}\n\n{tb}")

@@ -16,6 +16,7 @@ from config import (
     CLINICAL_COLUMNS,
     DATASET_REPORTS_DIR,
     EXISTING_CLINICAL_SUMMARY_CSV,
+    INITIAL_MISSING_CSV,
     TARGET_COLUMN,
     VARIABLE_CATEGORIES,
 )
@@ -112,8 +113,19 @@ def get_clinical_variable_overview() -> pd.DataFrame:
 
 
 def get_full_min_max_table() -> pd.DataFrame:
-    """Return min, max, mean, SD, missingness for all 40 variables (exact when reports exist)."""
+    """Return min, max, mean, median, SD, missingness for all 40 variables (exact when reports exist)."""
     overview = get_clinical_variable_overview()
+    if INITIAL_MISSING_CSV.is_file():
+        try:
+            init_df = pd.read_csv(INITIAL_MISSING_CSV).set_index("variable")
+            overview["SD (All)"] = overview["Variable"].map(init_df["std"]).round(4)
+            overview["Min"] = overview["Variable"].map(init_df["min"]).round(4)
+            overview["Median (All)"] = overview["Variable"].map(init_df["median"]).round(4)
+            overview["Max"] = overview["Variable"].map(init_df["max"]).round(4)
+            return overview
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("Could not read initial missing CSV: %s", exc)
+
     xlsx_path = DATASET_REPORTS_DIR / "ESTra_Dataset_Analysis.xlsx"
     if xlsx_path.is_file():
         try:

@@ -1,8 +1,9 @@
-"""Main desktop window with white header bar, fixed white sidebar, and 7 stacked pages."""
+"""Main desktop window with left navigation rail, top command bar, and 7 pages."""
 
 from __future__ import annotations
 
-from typing import Dict, Tuple
+import json
+from typing import Dict
 
 from PyQt6.QtCore import QSize
 from PyQt6.QtWidgets import (
@@ -18,9 +19,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from backend.dataset_manager import get_dataset_status
+from backend.dataset_manager import get_system_status_checks
+from backend.xgboost_model import get_centralized_model_status
 from config import (
     APP_TITLE,
+    APP_VERSION,
+    MODEL_METADATA_PATH,
     PREPROCESSING_PIPELINE_PATH,
     RESEARCH_DISCLAIMER,
     THEME_COLORS,
@@ -35,26 +39,27 @@ from ui.model_training import ModelTrainingPage
 from ui.patient_prediction import PatientPredictionPage
 from ui.preprocessing_view import PreprocessingPage
 from ui.sidebar import SidebarWidget
+from ui.theme.components import StatusPill
 
 
 class MainWindow(QMainWindow):
-    """Primary ESTra PyQt6 desktop application window (Premium Light Theme)."""
+    """Primary ESTra PyQt6 desktop workstation (Futuristic Clinical Intelligence UI)."""
 
-    PAGE_META: Dict[str, Tuple[str, str]] = {
-        "overview": ("Overview", "Clinical Intelligence Dashboard and cohort-level metrics"),
-        "explorer": ("Dataset Explorer", "Inspect patient CSV files, search records, and export cohorts"),
-        "clinical": ("Clinical Analysis", "Explore 40 clinical predictors, distributions, and correlations"),
-        "preprocessing": ("Preprocessing", "Validate data, configure patient-safe imputation, and split cohorts"),
-        "training": ("Model Training", "Configure and train the baseline XGBoost early sepsis model"),
-        "evaluation": ("Model Evaluation", "Assess performance strictly on the untouched patient-level test set"),
-        "prediction": ("Patient Prediction", "Run hourly retrospective risk probability scoring per patient"),
+    PAGE_TITLES: Dict[str, str] = {
+        "overview": "Overview",
+        "explorer": "Dataset Explorer",
+        "clinical": "Clinical Analysis",
+        "preprocessing": "Preprocessing",
+        "training": "Model Training",
+        "evaluation": "Model Evaluation",
+        "prediction": "Patient Prediction",
     }
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
         self.resize(1440, 900)
-        self.setMinimumSize(1120, 720)
+        self.setMinimumSize(1120, 700)
 
         central = QWidget(self)
         self.setCentralWidget(central)
@@ -62,62 +67,57 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # Left White Sidebar
+        # Left Navigation Rail
         self.sidebar = SidebarWidget(self)
         outer.addWidget(self.sidebar)
 
-        # Right Area: White Header Bar + Light-Grey Main Content
+        # Right Workspace: Top Command Bar + Main Content Area
         right_wrap = QWidget(self)
         right_layout = QVBoxLayout(right_wrap)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(0)
 
-        header = QFrame()
-        header.setObjectName("HeaderBar")
-        header.setFixedHeight(64)
-        h_layout = QHBoxLayout(header)
-        h_layout.setContentsMargins(22, 8, 22, 8)
-        h_layout.setSpacing(12)
+        cmd_bar = QFrame()
+        cmd_bar.setObjectName("HeaderBar")
+        cmd_bar.setFixedHeight(58)
+        h_layout = QHBoxLayout(cmd_bar)
+        h_layout.setContentsMargins(20, 6, 20, 6)
+        h_layout.setSpacing(10)
 
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
+        self.breadcrumb_lbl = QLabel("ESTra  /  Clinical Intelligence  /  Overview")
+        self.breadcrumb_lbl.setStyleSheet(
+            f"font-size: 8pt; font-weight: 600; color: {THEME_COLORS['text_muted']};"
+        )
         self.page_title_lbl = QLabel("Overview")
         self.page_title_lbl.setStyleSheet(
-            f"font-size: 13pt; font-weight: 700; color: {THEME_COLORS['text_main']}; background: transparent;"
+            f"font-size: 12.5pt; font-weight: 700; color: {THEME_COLORS['text_main']};"
         )
-        self.page_desc_lbl = QLabel("Clinical Intelligence Dashboard and cohort-level metrics")
-        self.page_desc_lbl.setStyleSheet(
-            f"font-size: 8.5pt; color: {THEME_COLORS['text_secondary']}; background: transparent;"
-        )
+        title_col.addWidget(self.breadcrumb_lbl)
         title_col.addWidget(self.page_title_lbl)
-        title_col.addWidget(self.page_desc_lbl)
         h_layout.addLayout(title_col)
         h_layout.addStretch()
 
-        self.header_dataset_pill = QLabel("Checking Dataset...")
-        self.header_dataset_pill.setStyleSheet(
-            f"background-color: {THEME_COLORS['light_blue']}; color: {THEME_COLORS['primary']}; "
-            "border: 1px solid #DBEAFE; border-radius: 14px; padding: 5px 12px; font-size: 8.5pt; font-weight: 600;"
-        )
-        h_layout.addWidget(self.header_dataset_pill)
+        self.dataset_pill = StatusPill("Dataset: Checking...", "neutral")
+        self.model_pill = StatusPill("Model: Checking...", "neutral")
+        h_layout.addWidget(self.dataset_pill)
+        h_layout.addWidget(self.model_pill)
 
-        proto_lbl = QLabel("Research Prototype")
-        proto_lbl.setToolTip(RESEARCH_DISCLAIMER)
-        proto_lbl.setStyleSheet(
-            f"color: {THEME_COLORS['warning']}; font-size: 8.5pt; font-weight: 600; "
-            "background-color: #FFFBEB; border: 1px solid #FDE68A; border-radius: 14px; padding: 5px 12px;"
-        )
-        h_layout.addWidget(proto_lbl)
+        self.refresh_btn = QPushButton("Refresh")
+        self.refresh_btn.setToolTip("Refresh current page metrics and status")
+        self.refresh_btn.clicked.connect(self._on_refresh_current)
+        h_layout.addWidget(self.refresh_btn)
 
         self.info_btn = QPushButton()
-        self.info_btn.setToolTip("Workspace Paths & Research Info")
-        self.info_btn.setIcon(get_icon("settings", color=THEME_COLORS["text_secondary"], size=17))
-        self.info_btn.setIconSize(QSize(17, 17))
-        self.info_btn.setFixedSize(36, 36)
+        self.info_btn.setToolTip("Workspace Settings & Research Disclaimer")
+        self.info_btn.setIcon(get_icon("settings", color=THEME_COLORS["text_secondary"], size=16))
+        self.info_btn.setIconSize(QSize(16, 16))
+        self.info_btn.setFixedSize(34, 34)
         self.info_btn.clicked.connect(self._show_workspace_info)
         h_layout.addWidget(self.info_btn)
 
-        right_layout.addWidget(header)
+        right_layout.addWidget(cmd_bar)
 
         self.stack = QStackedWidget()
         right_layout.addWidget(self.stack, 1)
@@ -125,7 +125,7 @@ class MainWindow(QMainWindow):
 
         # Status Bar
         self.status_bar = QStatusBar(self)
-        self.status_bar.showMessage("ESTra ready.")
+        self.status_bar.showMessage("ESTra Clinical Intelligence Platform ready.")
         self.setStatusBar(self.status_bar)
 
         # Instantiate all 7 pages once
@@ -145,43 +145,83 @@ class MainWindow(QMainWindow):
                 page.status_message.connect(self.status_bar.showMessage)
 
         self.pages["overview"].dataset_status_updated.connect(self._on_dataset_status)
+        self.pages["preprocessing"].preprocessing_completed.connect(self._on_pipeline_updated)
+        self.pages["preprocessing"].open_processed_in_explorer.connect(self._on_open_processed_explorer)
+        self.pages["training"].training_completed.connect(self._on_model_updated)
         self.sidebar.page_selected.connect(self._switch_page)
+        self.sidebar.settings_clicked.connect(self._show_workspace_info)
+
+        self._refresh_model_pill()
         self._switch_page("overview")
+
+    def _refresh_model_pill(self) -> None:
+        ms = get_centralized_model_status()
+        self.model_pill.set_state(ms["header_text"], ms["badge_kind"])
+        self.model_pill.setToolTip(ms["detail"])
+
+    def _on_pipeline_updated(self, _meta: dict) -> None:
+        self.pages["training"]._refresh_dataset_split_info()
+        self.pages["evaluation"].refresh_status()
+        self.pages["prediction"].refresh_readiness()
+        self.pages["explorer"].refresh_patient_index()
+        self.pages["overview"].load_dashboard()
+
+    def _on_open_processed_explorer(self) -> None:
+        self.sidebar.select_page("explorer")
+        self.pages["explorer"].open_preprocessed_view()
+
+    def _on_model_updated(self, _meta: dict) -> None:
+        self._refresh_model_pill()
+        self.pages["evaluation"].refresh_status()
+        self.pages["prediction"].refresh_readiness()
+        self.pages["overview"].load_dashboard()
 
     def _on_dataset_status(self, available: bool, sidebar_text: str) -> None:
         self.sidebar.set_dataset_status(available, sidebar_text)
         if available:
-            self.header_dataset_pill.setText("Dataset Connected")
-            self.header_dataset_pill.setStyleSheet(
-                f"background-color: #F0FDF4; color: {THEME_COLORS['success']}; "
-                "border: 1px solid #BBF7D0; border-radius: 14px; padding: 5px 12px; font-size: 8.5pt; font-weight: 600;"
-            )
+            self.dataset_pill.set_state("Dataset: Connected", "success")
         else:
-            self.header_dataset_pill.setText("Dataset Unavailable")
-            self.header_dataset_pill.setStyleSheet(
-                f"background-color: #FEF2F2; color: {THEME_COLORS['danger']}; "
-                "border: 1px solid #FECACA; border-radius: 14px; padding: 5px 12px; font-size: 8.5pt; font-weight: 600;"
-            )
+            self.dataset_pill.set_state("Dataset: Unavailable", "danger")
+
+    def _on_refresh_current(self) -> None:
+        self._refresh_model_pill()
+        cur = self.stack.currentWidget()
+        if cur is self.pages["overview"]:
+            self.pages["overview"].load_dashboard()
+        elif cur is self.pages["explorer"]:
+            self.pages["explorer"].refresh_patient_index()
+        elif cur is self.pages["clinical"]:
+            self.pages["clinical"].load_initial_analysis()
+        elif cur is self.pages["training"]:
+            self.pages["training"]._refresh_dataset_split_info()
+            self.pages["training"]._load_existing_model_info()
+        elif cur is self.pages["evaluation"] and self.pages["evaluation"]._eval_result is not None:
+            self.pages["evaluation"].run_evaluation()
+        self.status_bar.showMessage("Refreshed workspace state.")
 
     def _switch_page(self, key: str) -> None:
         widget = self.pages.get(key)
         if widget is None:
             return
         self.stack.setCurrentWidget(widget)
-        title, desc = self.PAGE_META.get(key, ("ESTra", ""))
+        title = self.PAGE_TITLES.get(key, "ESTra")
         self.page_title_lbl.setText(title)
-        self.page_desc_lbl.setText(desc)
+        self.breadcrumb_lbl.setText(f"ESTra  /  Clinical Intelligence  /  {title}")
 
     def _show_workspace_info(self) -> None:
-        st = get_dataset_status()
-        prep_ok = "Available" if PREPROCESSING_PIPELINE_PATH.is_file() else "Not generated yet"
-        model_ok = "Available" if XGBOOST_MODEL_PATH.is_file() else "Not trained yet"
+        checks = get_system_status_checks()
+        st = checks["dataset_status"]
+        ms = checks["model_status_info"]
+        prep_ok = "Verified (70:30)" if checks["preprocessing_verified"] else "Not generated / Unverified"
+        eval_ok = "Completed" if checks["evaluation_completed"] else "Not run"
         QMessageBox.information(
             self,
-            "ESTra Workspace & Dataset Status",
+            f"ESTra {APP_VERSION} — Workspace & Settings",
             f"Training Set A CSVs: {st['set_a_csv_count']:,}\n"
             f"Training Set B CSVs: {st['set_b_csv_count']:,}\n"
-            f"Preprocessing Pipeline: {prep_ok}\n"
-            f"Saved XGBoost Model: {model_ok}\n\n"
+            f"Preprocessing Status: {prep_ok}\n"
+            f"XGBoost Model Status: {ms['status']}\n"
+            f"Details: {ms['detail']}\n"
+            f"Test Evaluation: {eval_ok}\n\n"
             f"{RESEARCH_DISCLAIMER}",
         )

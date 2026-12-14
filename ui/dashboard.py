@@ -1,33 +1,42 @@
-"""Clinical Intelligence Dashboard (Overview) page in Premium Light Theme."""
+"""CLINICAL INTELLIGENCE CENTER (Overview) page for ESTra."""
 
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, Optional
 
 import numpy as np
+import pandas as pd
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from backend.clinical_analysis import get_variable_distribution
-from backend.dataset_manager import get_dashboard_overview
+from backend.dataset_manager import get_dashboard_overview, get_system_status_checks
+from backend.xgboost_model import get_centralized_model_status
 from backend.utils import WorkerThread
-from config import THEME_COLORS
+from config import (
+    EVALUATION_METRICS_JSON,
+    MODEL_METADATA_PATH,
+    THEME_COLORS,
+    XGBOOST_MODEL_PATH,
+)
 from ui.components.chart_widget import ChartWidget
+from ui.components.data_table import DataTableView, PandasTableModel
 from ui.components.metric_card import MetricCard
-from ui.styles import apply_card_shadow
+from ui.theme.components import SectionHeader, StatusPill
+from ui.theme.light_theme import apply_panel_shadow
 
 
 class DashboardPage(QWidget):
-    """Default Clinical Intelligence Dashboard with 6 KPI cards and real-data charts."""
+    """Clinical Intelligence Center displaying live cohort telemetry, model state, and charts."""
 
     status_message = pyqtSignal(str)
     dataset_status_updated = pyqtSignal(bool, str)
@@ -50,45 +59,52 @@ class DashboardPage(QWidget):
         content = QWidget()
         scroll.setWidget(content)
         root = QVBoxLayout(content)
-        root.setContentsMargins(24, 20, 24, 24)
-        root.setSpacing(18)
+        root.setContentsMargins(20, 16, 20, 20)
+        root.setSpacing(14)
 
-        # Page Hero Header
-        hdr_row = QHBoxLayout()
-        title_col = QVBoxLayout()
-        title_col.setSpacing(3)
-        h1 = QLabel("Clinical Intelligence Dashboard")
-        h1.setStyleSheet(
-            f"font-size: 19pt; font-weight: 700; color: {THEME_COLORS['text_main']}; background: transparent;"
+        # Header
+        hdr = SectionHeader(
+            title="CLINICAL INTELLIGENCE CENTER",
+            subtitle="A unified workspace for clinical time-series analysis and early sepsis prediction.",
+            uppercase_kicker="REAL-TIME COHORT & MODEL TELEMETRY",
         )
-        h2 = QLabel("Monitor dataset characteristics, clinical observations and machine learning performance.")
-        h2.setStyleSheet(
-            f"font-size: 10pt; color: {THEME_COLORS['text_secondary']}; background: transparent;"
-        )
-        title_col.addWidget(h1)
-        title_col.addWidget(h2)
-        hdr_row.addLayout(title_col)
-        hdr_row.addStretch()
+        root.addWidget(hdr)
 
-        self.status_badge = QLabel("Checking Dataset...")
-        self.status_badge.setStyleSheet(
-            f"background-color: {THEME_COLORS['light_blue']}; color: {THEME_COLORS['primary']}; "
-            "border: 1px solid #DBEAFE; border-radius: 14px; padding: 6px 14px; font-weight: 600;"
-        )
-        hdr_row.addWidget(self.status_badge)
+        # Horizontal Dataset & Model Status Strip
+        strip = QFrame()
+        strip.setObjectName("SubtlePanel")
+        strip_lay = QHBoxLayout(strip)
+        strip_lay.setContentsMargins(14, 9, 14, 9)
+        strip_lay.setSpacing(10)
 
-        self.refresh_btn = QPushButton("Refresh Metrics")
-        self.refresh_btn.setObjectName("PrimaryBtn")
-        self.refresh_btn.clicked.connect(self.load_dashboard)
-        hdr_row.addWidget(self.refresh_btn)
-        root.addLayout(hdr_row)
+        self.pill_dataset = StatusPill("Dataset: Checking...", "neutral")
+        self.pill_set_a = StatusPill("Set A: --", "neutral")
+        self.pill_set_b = StatusPill("Set B: --", "neutral")
+        self.pill_total = StatusPill("Patients: --", "neutral")
+        self.pill_model = StatusPill("Model: Checking...", "neutral")
+        for p in (self.pill_dataset, self.pill_set_a, self.pill_set_b, self.pill_total, self.pill_model):
+            strip_lay.addWidget(p)
+        strip_lay.addStretch()
+        root.addWidget(strip)
 
-        # 6 Metric Cards (3x2 grid)
-        grid = QGridLayout()
-        grid.setSpacing(14)
+        # 6 Compact Metric Panels
+        kpi_grid = QGridLayout()
+        kpi_grid.setSpacing(12)
         self.card_total = MetricCard(
-            "Total Patients", "--", "Combined Cohort",
+            "Total Patients", "--", "Combined ICU cohort",
             accent_color=THEME_COLORS["primary"], icon_name="users", icon_bg=THEME_COLORS["light_blue"],
+        )
+        self.card_vars = MetricCard(
+            "Clinical Variables", "--", "8 Vitals • 26 Labs • 6 Demo/ICU",
+            accent_color=THEME_COLORS["cyan"], icon_name="pulse", icon_bg=THEME_COLORS["light_cyan"],
+        )
+        self.card_sep_obs = MetricCard(
+            "Sepsis-Positive Observations", "--", "SepsisLabel = 1 hourly rows",
+            accent_color=THEME_COLORS["danger"], icon_name="alert", icon_bg="#FEF2F2",
+        )
+        self.card_non_obs = MetricCard(
+            "Non-Sepsis Observations", "--", "SepsisLabel = 0 hourly rows",
+            accent_color=THEME_COLORS["success"], icon_name="check", icon_bg="#F0FDF4",
         )
         self.card_set_a = MetricCard(
             "Training Set A", "--", "Hospital System A",
@@ -98,74 +114,113 @@ class DashboardPage(QWidget):
             "Training Set B", "--", "Hospital System B",
             accent_color=THEME_COLORS["secondary"], icon_name="database", icon_bg=THEME_COLORS["light_blue"],
         )
-        self.card_vars = MetricCard(
-            "Clinical Variables", "--", "Excl. SepsisLabel target",
-            accent_color=THEME_COLORS["primary"], icon_name="pulse", icon_bg=THEME_COLORS["light_blue"],
-        )
-        self.card_sep_obs = MetricCard(
-            "Sepsis-Positive Observations", "--", "SepsisLabel = 1 rows",
-            accent_color=THEME_COLORS["danger"], icon_name="alert", icon_bg="#FEF2F2",
-        )
-        self.card_non_obs = MetricCard(
-            "Non-Sepsis Observations", "--", "SepsisLabel = 0 rows",
-            accent_color=THEME_COLORS["success"], icon_name="check", icon_bg="#F0FDF4",
-        )
+        for idx, card in enumerate(
+            [self.card_total, self.card_vars, self.card_sep_obs, self.card_non_obs, self.card_set_a, self.card_set_b]
+        ):
+            kpi_grid.addWidget(card, idx // 3, idx % 3)
+        root.addLayout(kpi_grid)
 
-        cards = [
-            self.card_total, self.card_set_a, self.card_set_b,
-            self.card_vars, self.card_sep_obs, self.card_non_obs,
-        ]
-        for idx, card in enumerate(cards):
-            grid.addWidget(card, idx // 3, idx % 3)
-        root.addLayout(grid)
+        # Main Analytical Workspace (Structured Two-Column Layout)
+        main_cols = QHBoxLayout()
+        main_cols.setSpacing(14)
 
-        # Row 1 Charts (2 columns): Sepsis vs Non-Sepsis | Training Set A vs B
-        row1 = QHBoxLayout()
-        row1.setSpacing(14)
-        self.chart_sepsis = ChartWidget((5.6, 3.4))
-        self.chart_splits = ChartWidget((5.6, 3.4))
-        row1.addWidget(self.chart_sepsis, 1)
-        row1.addWidget(self.chart_splits, 1)
-        root.addLayout(row1)
+        # LEFT COLUMN: Sepsis vs Non-Sepsis | Dataset Distribution | Patient Observation Stats
+        left_col = QVBoxLayout()
+        left_col.setSpacing(12)
+        self.chart_sepsis = ChartWidget((5.6, 3.0))
+        self.chart_splits = ChartWidget((5.6, 3.0))
+        self.chart_obs_stats = ChartWidget((5.6, 3.0))
+        left_col.addWidget(self.chart_sepsis)
+        left_col.addWidget(self.chart_splits)
+        left_col.addWidget(self.chart_obs_stats)
+        main_cols.addLayout(left_col, 1)
 
-        # Row 2 Charts (2 columns): Missing-Value Overview | Clinical Variable Statistics
-        row2 = QHBoxLayout()
-        row2.setSpacing(14)
-        self.chart_missing = ChartWidget((5.6, 3.7))
-        self.chart_var_dist = ChartWidget((5.6, 3.7))
-        row2.addWidget(self.chart_missing, 1)
-        row2.addWidget(self.chart_var_dist, 1)
-        root.addLayout(row2)
+        # RIGHT COLUMN: Missing-Value Overview | Clinical Variable Summary | Model Availability & Training Status
+        right_col = QVBoxLayout()
+        right_col.setSpacing(12)
+        self.chart_missing = ChartWidget((5.6, 3.2))
+        right_col.addWidget(self.chart_missing)
 
-        # Row 3: Patient Observation Statistics + Dataset Information Card
-        row3 = QHBoxLayout()
-        row3.setSpacing(14)
-        self.chart_obs_stats = ChartWidget((7.2, 3.2))
-        row3.addWidget(self.chart_obs_stats, 3)
+        # Clinical Variable Summary Compact Table Panel
+        var_panel = QFrame()
+        var_panel.setObjectName("Card")
+        apply_panel_shadow(var_panel)
+        vp_lay = QVBoxLayout(var_panel)
+        vp_lay.setContentsMargins(14, 12, 14, 12)
+        vp_lay.setSpacing(6)
+        vp_hdr = QLabel("Clinical Variable Summary (Key Predictors)")
+        vp_hdr.setStyleSheet(f"font-size: 10.2pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        vp_lay.addWidget(vp_hdr)
+        self.var_summary_model = PandasTableModel(highlight_missing=False, highlight_sepsis=False)
+        self.var_summary_table = DataTableView()
+        self.var_summary_table.setModel(self.var_summary_model)
+        self.var_summary_table.setMinimumHeight(210)
+        self.var_summary_table.setMaximumHeight(245)
+        vp_lay.addWidget(self.var_summary_table)
+        right_col.addWidget(var_panel)
 
-        self.info_card = QFrame()
-        self.info_card.setObjectName("Card")
-        apply_card_shadow(self.info_card)
-        info_layout = QVBoxLayout(self.info_card)
-        info_layout.setContentsMargins(18, 16, 18, 16)
-        info_layout.setSpacing(8)
+        # Model Availability & Last Training Status Panel
+        self.model_status_panel = QFrame()
+        self.model_status_panel.setObjectName("Card")
+        apply_panel_shadow(self.model_status_panel)
+        ms_lay = QVBoxLayout(self.model_status_panel)
+        ms_lay.setContentsMargins(14, 12, 14, 12)
+        ms_lay.setSpacing(6)
+        ms_hdr = QLabel("Model Availability & Last Training Status")
+        ms_hdr.setStyleSheet(f"font-size: 10.2pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        ms_lay.addWidget(ms_hdr)
+        self.model_status_rows = QVBoxLayout()
+        self.model_status_rows.setSpacing(4)
+        ms_lay.addLayout(self.model_status_rows)
+        ms_lay.addStretch()
+        right_col.addWidget(self.model_status_panel)
 
-        info_title = QLabel("Dataset Information")
-        info_title.setStyleSheet(
-            f"font-size: 11.5pt; font-weight: 700; color: {THEME_COLORS['text_main']}; background: transparent;"
-        )
-        info_layout.addWidget(info_title)
+        main_cols.addLayout(right_col, 1)
+        root.addLayout(main_cols)
 
-        self.info_rows_layout = QVBoxLayout()
-        self.info_rows_layout.setSpacing(6)
-        info_layout.addLayout(self.info_rows_layout)
-        info_layout.addStretch()
-        row3.addWidget(self.info_card, 2)
-        root.addLayout(row3)
+        # Lower Analytical Section: Clinical Variable Distribution | Dataset Quality Overview | Model Performance Summary
+        lower_row = QHBoxLayout()
+        lower_row.setSpacing(14)
 
-    def _populate_info_card(self, ov: Dict[str, Any]) -> None:
-        while self.info_rows_layout.count():
-            item = self.info_rows_layout.takeAt(0)
+        self.chart_var_dist = ChartWidget((5.2, 3.1))
+        lower_row.addWidget(self.chart_var_dist, 4)
+
+        self.quality_panel = QFrame()
+        self.quality_panel.setObjectName("Card")
+        apply_panel_shadow(self.quality_panel)
+        qp_lay = QVBoxLayout(self.quality_panel)
+        qp_lay.setContentsMargins(14, 12, 14, 12)
+        qp_lay.setSpacing(6)
+        qp_hdr = QLabel("Dataset Quality Overview")
+        qp_hdr.setStyleSheet(f"font-size: 10.2pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        qp_lay.addWidget(qp_hdr)
+        self.quality_rows = QVBoxLayout()
+        self.quality_rows.setSpacing(4)
+        qp_lay.addLayout(self.quality_rows)
+        qp_lay.addStretch()
+        lower_row.addWidget(self.quality_panel, 3)
+
+        self.perf_panel = QFrame()
+        self.perf_panel.setObjectName("Card")
+        apply_panel_shadow(self.perf_panel)
+        pp_lay = QVBoxLayout(self.perf_panel)
+        pp_lay.setContentsMargins(14, 12, 14, 12)
+        pp_lay.setSpacing(6)
+        pp_hdr = QLabel("Model Performance Summary (Test Set)")
+        pp_hdr.setStyleSheet(f"font-size: 10.2pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
+        pp_lay.addWidget(pp_hdr)
+        self.perf_rows = QVBoxLayout()
+        self.perf_rows.setSpacing(4)
+        pp_lay.addLayout(self.perf_rows)
+        pp_lay.addStretch()
+        lower_row.addWidget(self.perf_panel, 3)
+
+        root.addLayout(lower_row)
+
+    @staticmethod
+    def _fill_kv_layout(target_layout: QVBoxLayout, pairs: list[tuple[str, str]]) -> None:
+        while target_layout.count():
+            item = target_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
             elif item.layout():
@@ -174,38 +229,24 @@ class DashboardPage(QWidget):
                     if sub.widget():
                         sub.widget().deleteLater()
 
-        tot_obs = ov["total_observations"]
-        sep_p = ov["sepsis_positive_patients"]
-        tot_p = ov["total_patients"]
-        entries = [
-            ("Source Cohort", "PhysioNet / CinC Challenge 2019"),
-            ("Primary Format", "Individual Patient CSVs (Processed)"),
-            ("Total Hourly Rows", f"{tot_obs:,}"),
-            ("Sepsis Patients", f"{sep_p:,} ({100.0 * sep_p / tot_p:.2f}%)"),
-            ("Mean / Median Stay", f"{ov['mean_obs']:.2f}h / {ov['median_obs']:.1f}h"),
-            ("Stay Range (Min - Max)", f"{ov['min_obs']}h – {ov['max_obs']}h"),
-        ]
-        for label, val in entries:
-            line = QFrame()
-            line.setStyleSheet(
-                f"border-bottom: 1px solid {THEME_COLORS['border']}; padding-bottom: 4px; background: transparent;"
-            )
-            hl = QHBoxLayout(line)
-            hl.setContentsMargins(0, 2, 0, 6)
+        for label, val in pairs:
+            row = QFrame()
+            row.setStyleSheet(f"border-bottom: 1px solid {THEME_COLORS['border']}; background: transparent;")
+            hl = QHBoxLayout(row)
+            hl.setContentsMargins(0, 3, 0, 5)
             k_lbl = QLabel(label)
-            k_lbl.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 9pt; border: none;")
+            k_lbl.setStyleSheet(f"color: {THEME_COLORS['text_secondary']}; font-size: 8.6pt; border: none;")
             v_lbl = QLabel(val)
-            v_lbl.setStyleSheet(f"color: {THEME_COLORS['text_main']}; font-size: 9pt; font-weight: 700; border: none;")
+            v_lbl.setStyleSheet(f"color: {THEME_COLORS['text_main']}; font-size: 8.6pt; font-weight: 700; border: none;")
             hl.addWidget(k_lbl)
             hl.addStretch()
             hl.addWidget(v_lbl)
-            self.info_rows_layout.addWidget(line)
+            target_layout.addWidget(row)
 
     def load_dashboard(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
-        self.refresh_btn.setEnabled(False)
-        self.status_message.emit("Loading clinical dashboard metrics...")
+        self.status_message.emit("Loading Clinical Intelligence Center metrics...")
 
         def _fetch() -> Dict[str, Any]:
             ov = get_dashboard_overview()
@@ -219,7 +260,6 @@ class DashboardPage(QWidget):
         self._worker.start()
 
     def _on_loaded(self, ov: Dict[str, Any]) -> None:
-        self.refresh_btn.setEnabled(True)
         if not ov.get("available"):
             self._set_unavailable("No processed CSV or raw PSV files found under dataset/.")
             return
@@ -231,93 +271,190 @@ class DashboardPage(QWidget):
         non_obs = ov["non_sepsis_obs"]
         tot_obs = ov["total_observations"]
 
+        # Status strip
+        self.pill_dataset.set_state("Dataset: Available (CSV)", "success")
+        self.pill_set_a.set_state(f"Set A: {a_cnt:,} files", "info")
+        self.pill_set_b.set_state(f"Set B: {b_cnt:,} files", "cyan")
+        self.pill_total.set_state(f"Total Patients: {tot:,}", "neutral")
+
+        # 6 Compact Metric Panels
         self.card_total.set_value(f"{tot:,}", f"{tot_obs:,} hourly observations")
+        self.card_vars.set_value(f"{ov['total_clinical_variables']}", "Excl. SepsisLabel target")
+        self.card_sep_obs.set_value(f"{sep_obs:,}", f"{100.0 * sep_obs / tot_obs:.2f}% of hourly rows")
+        self.card_non_obs.set_value(f"{non_obs:,}", f"{100.0 * non_obs / tot_obs:.2f}% of hourly rows")
         self.card_set_a.set_value(f"{a_cnt:,}", f"{ov['set_a_sepsis_patients']:,} sepsis-positive patients")
         self.card_set_b.set_value(f"{b_cnt:,}", f"{ov['set_b_sepsis_patients']:,} sepsis-positive patients")
-        self.card_vars.set_value(f"{ov['total_clinical_variables']}", "8 Vitals • 26 Labs • 6 Demo/ICU")
-        self.card_sep_obs.set_value(
-            f"{sep_obs:,}",
-            f"{100.0 * sep_obs / tot_obs:.2f}% of all hourly observations",
+
+        self.dataset_status_updated.emit(True, f"Connected\nSet A: {a_cnt:,} | Set B: {b_cnt:,}")
+        self._populate_clinical_var_summary(ov)
+        self._populate_quality_panel(ov)
+        self._populate_model_panels()
+        self._render_charts(ov)
+        self.status_message.emit(f"Clinical Intelligence Center updated ({tot:,} patients).")
+
+    def _populate_clinical_var_summary(self, ov: Dict[str, Any]) -> None:
+        clin_df = ov.get("clinical_summary_df")
+        if clin_df is None or clin_df.empty:
+            self.var_summary_model.set_dataframe(pd.DataFrame())
+            return
+        focus_vars = ["HR", "MAP", "SBP", "Resp", "O2Sat", "Temp", "BUN", "Creatinine", "WBC", "Platelets", "Lactate", "ICULOS"]
+        sub = clin_df[clin_df["variable"].isin(focus_vars)].copy()
+        tbl = pd.DataFrame(
+            {
+                "Variable": sub["variable"],
+                "Avail %": sub["availability_pct"].round(1),
+                "Sepsis Mean": sub["obs_sepsis_mean"].round(2),
+                "Non-Sep Mean": sub["obs_non_sepsis_mean"].round(2),
+                "r_rb": sub["rank_biserial_r"].round(3),
+            }
         )
-        self.card_non_obs.set_value(
-            f"{non_obs:,}",
-            f"{100.0 * non_obs / tot_obs:.2f}% of all hourly observations",
+        self.var_summary_model.set_dataframe(tbl.reset_index(drop=True))
+
+    def _populate_quality_panel(self, ov: Dict[str, Any]) -> None:
+        clin_df = ov.get("clinical_summary_df")
+        overall_miss = "--"
+        high_avail = "--"
+        if clin_df is not None and not clin_df.empty:
+            overall_miss = f"{clin_df['missing_pct'].mean():.2f}%"
+            high_avail = f"{int((clin_df['availability_pct'] >= 80.0).sum())} / 40 (>=80%)"
+
+        self._fill_kv_layout(
+            self.quality_rows,
+            [
+                ("Primary Storage", "Individual Patient CSVs"),
+                ("Total Hourly Rows", f"{ov['total_observations']:,}"),
+                ("Mean Variable Missingness", overall_miss),
+                ("High-Availability Vars", high_avail),
+                ("Stay Length (Mean / Med)", f"{ov['mean_obs']:.1f}h / {ov['median_obs']:.1f}h"),
+                ("Stay Bounds (Min - Max)", f"{ov['min_obs']}h – {ov['max_obs']}h"),
+            ],
         )
 
-        self.status_badge.setText(f"Dataset Ready • {tot:,} CSV Patients")
-        self.status_badge.setStyleSheet(
-            f"background-color: #F0FDF4; color: {THEME_COLORS['success']}; "
-            "border: 1px solid #BBF7D0; border-radius: 14px; padding: 6px 14px; font-weight: 700;"
+    def _populate_model_panels(self) -> None:
+        checks = get_system_status_checks()
+        ms = get_centralized_model_status()
+        self.pill_model.set_state(ms["header_text"], ms["badge_kind"])
+        self.pill_model.setToolTip(ms["detail"])
+
+        if ms["verified"]:
+            meta = ms["model_metadata"]
+            rounds = meta.get("num_boosted_rounds", "?")
+            val_hist = meta.get("eval_history", {}).get("val_logloss", [])
+            tr_hist = meta.get("eval_history", {}).get("train_logloss", [])
+            loss_val = val_hist[-1] if val_hist else (tr_hist[-1] if tr_hist else None)
+            loss_txt = f"{loss_val:.4f}" if loss_val is not None else "--"
+            self._fill_kv_layout(
+                self.model_status_rows,
+                [
+                    ("Model Status", ms["status"]),
+                    ("Algorithm", f"{meta.get('algorithm', 'XGBClassifier')} ({meta.get('split_ratio', '70/30')})"),
+                    ("Dataset Scope", str(meta.get("dataset_scope", "Combined (A + B)"))),
+                    ("Last Training Date", str(meta.get("trained_at", "--"))),
+                    ("Boosted Rounds", f"{rounds} trees ({meta.get('training_duration_sec', '--')}s)"),
+                    ("Train / Holdout Pts", f"{meta.get('train_patients', 0):,} / {meta.get('test_patients', 0):,}"),
+                    ("Final Training LogLoss", loss_txt),
+                ],
+            )
+        else:
+            self._fill_kv_layout(
+                self.model_status_rows,
+                [
+                    ("Model Status", ms["status"]),
+                    ("Diagnostic Detail", ms["detail"]),
+                    ("Action Required", "Run 70:30 Preprocessing & Model Training"),
+                ],
+            )
+
+        # Performance Summary ONLY if a trained model AND real test metrics exist
+        if checks["model_trained"] and checks["evaluation_completed"]:
+            m = checks["evaluation_metrics"]
+            auroc_v = m.get("auroc")
+            auprc_v = m.get("auprc")
+            self._fill_kv_layout(
+                self.perf_rows,
+                [
+                    ("Evaluation Split", str(m.get("evaluation_split", "Untouched Test Set"))),
+                    ("Test Patients / Obs", f"{m.get('test_patients', 0):,} / {m.get('test_observations', 0):,}"),
+                    ("AUROC", f"{auroc_v:.4f}" if auroc_v is not None else "N/A"),
+                    ("AUPRC", f"{auprc_v:.4f}" if auprc_v is not None else "N/A"),
+                    ("Accuracy / Specificity", f"{m.get('accuracy', 0.0):.4f} / {m.get('specificity', 0.0):.4f}"),
+                    ("Precision / Recall", f"{m.get('precision', 0.0):.4f} / {m.get('recall_sensitivity', 0.0):.4f}"),
+                ],
+            )
+            return
+
+        self._fill_kv_layout(
+            self.perf_rows,
+            [
+                ("Test Evaluation", "No evaluated model yet"),
+                ("Next Step", "Run 'Evaluate on Test Set' on Page 6"),
+            ],
         )
-        self.dataset_status_updated.emit(True, f"Connected\nSet A: {a_cnt:,} | Set B: {b_cnt:,}")
-        self._populate_info_card(ov)
-        self._render_charts(ov)
-        self.status_message.emit(f"Dashboard updated ({tot:,} patients, {tot_obs:,} observations).")
 
     def _on_failed(self, err: str) -> None:
-        self.refresh_btn.setEnabled(True)
         self._set_unavailable(err.strip().splitlines()[0])
 
     def _set_unavailable(self, reason: str) -> None:
-        self.status_badge.setText("Dataset Unavailable")
-        self.status_badge.setStyleSheet(
-            f"background-color: #FEF2F2; color: {THEME_COLORS['danger']}; "
-            "border: 1px solid #FECACA; border-radius: 14px; padding: 6px 14px; font-weight: 700;"
-        )
+        self.pill_dataset.set_state("Dataset: Unavailable", "danger")
         self.dataset_status_updated.emit(False, f"Unavailable:\n{reason}")
         self.status_message.emit(f"Dataset error: {reason}")
 
     def _render_charts(self, ov: Dict[str, Any]) -> None:
         # 1. Sepsis vs Non-Sepsis Distribution
         ax1 = self.chart_sepsis.clear_and_get_axes()
-        cats = ["Non-Sepsis\nPatients", "Sepsis-Positive\nPatients"]
+        cats = ["Non-Sepsis Patients", "Sepsis-Positive Patients"]
         vals = [ov["non_sepsis_patients"], ov["sepsis_positive_patients"]]
-        bars = ax1.bar(cats, vals, color=[THEME_COLORS["primary"], THEME_COLORS["danger"]], width=0.48)
+        bars = ax1.bar(cats, vals, color=[THEME_COLORS["primary"], THEME_COLORS["danger"]], width=0.45)
         for b, v in zip(bars, vals):
             ax1.text(
-                b.get_x() + b.get_width() / 2,
-                v,
-                f"{v:,}",
-                ha="center",
-                va="bottom",
-                color=THEME_COLORS["text_main"],
-                fontsize=9,
-                fontweight="bold",
+                b.get_x() + b.get_width() / 2, v, f"{v:,}",
+                ha="center", va="bottom", color=THEME_COLORS["text_main"], fontsize=8.8, fontweight="bold",
             )
-        ax1.set_title("Sepsis vs. Non-Sepsis Patient Distribution")
+        ax1.set_title("Sepsis vs. Non-Sepsis Distribution")
         ax1.set_ylabel("Patients")
-        ax1.set_ylim(0, max(vals) * 1.16)
+        ax1.set_ylim(0, max(vals) * 1.18)
         self.chart_sepsis.draw()
 
-        # 2. Training Set A vs Training Set B Distribution
+        # 2. Dataset Distribution (Training Set A vs Training Set B)
         ax2 = self.chart_splits.clear_and_get_axes()
         x = np.arange(2)
         non_s = [ov["set_a_non_sepsis_patients"], ov["set_b_non_sepsis_patients"]]
         sep_s = [ov["set_a_sepsis_patients"], ov["set_b_sepsis_patients"]]
-        ax2.bar(x, non_s, width=0.44, label="Non-Sepsis", color=THEME_COLORS["primary"])
-        ax2.bar(x, sep_s, width=0.44, bottom=non_s, label="Sepsis-Positive", color="#F87171")
+        ax2.bar(x, non_s, width=0.42, label="Non-Sepsis", color=THEME_COLORS["primary"])
+        ax2.bar(x, sep_s, width=0.42, bottom=non_s, label="Sepsis-Positive", color=THEME_COLORS["cyan"])
         ax2.set_xticks(x)
         ax2.set_xticklabels(["Training Set A", "Training Set B"])
-        ax2.set_title("Training Set A vs. Training Set B Distribution")
+        ax2.set_title("Dataset Distribution (Training Set A vs. B)")
         ax2.set_ylabel("Patients")
-        ChartWidget.style_legend(ax2, loc="upper right")
+        ChartWidget.style_legend(ax2, loc="upper right", fontsize=8)
         self.chart_splits.draw()
 
-        # 3. Missing-Value Overview (Top 12 variables by missingness)
-        ax3 = self.chart_missing.clear_and_get_axes()
+        # 3. Patient Observation Statistics
+        ax3 = self.chart_obs_stats.clear_and_get_axes()
+        obs = ov["obs_per_patient"]
+        clipped = obs[obs <= 120]
+        ax3.hist(clipped, bins=36, color=THEME_COLORS["primary"], edgecolor="#FFFFFF", alpha=0.88)
+        ax3.axvline(ov["mean_obs"], color=THEME_COLORS["warning"], linestyle="--", linewidth=1.6, label=f"Mean: {ov['mean_obs']:.1f}h")
+        ax3.axvline(ov["median_obs"], color=THEME_COLORS["cyan"], linestyle="-.", linewidth=1.6, label=f"Median: {ov['median_obs']:.1f}h")
+        ax3.set_title(f"Patient Observation Statistics (<=120h; Full Range {ov['min_obs']}h–{ov['max_obs']}h)")
+        ax3.set_xlabel("Hourly Observations per Patient")
+        ax3.set_ylabel("Patients")
+        ChartWidget.style_legend(ax3, loc="upper right", fontsize=8)
+        self.chart_obs_stats.draw()
+
+        # 4. Missing-Value Overview (Top 12)
+        ax4 = self.chart_missing.clear_and_get_axes()
         clin_df = ov.get("clinical_summary_df")
         if clin_df is not None and not clin_df.empty:
             top_miss = clin_df.sort_values("missing_pct", ascending=False).head(12).iloc[::-1]
-            ax3.barh(top_miss["variable"], top_miss["missing_pct"], color=THEME_COLORS["secondary"], alpha=0.88)
-            ax3.set_xlim(0, 105)
-            ax3.set_title("Missing-Value Overview (Top 12 Highest Missingness)")
-            ax3.set_xlabel("Missing Observations (%)")
-        else:
-            ax3.text(0.5, 0.5, "Clinical summary not found", ha="center", va="center", color=THEME_COLORS["text_secondary"])
+            ax4.barh(top_miss["variable"], top_miss["missing_pct"], color=THEME_COLORS["cyan"], alpha=0.9)
+            ax4.set_xlim(0, 105)
+            ax4.set_title("Missing-Value Overview (Top 12 Sparse Predictors)")
+            ax4.set_xlabel("Missing Observations (%)")
         self.chart_missing.draw()
 
-        # 4. Clinical Variable Statistics (Heart Rate distribution)
-        ax4 = self.chart_var_dist.clear_and_get_axes()
+        # 5. Clinical Variable Distribution (Heart Rate)
+        ax5 = self.chart_var_dist.clear_and_get_axes()
         hr = ov.get("hr_dist")
         if hr and hr["sepsis_count"] > 0:
             s_vals = hr["sepsis_values"]
@@ -325,25 +462,10 @@ class DashboardPage(QWidget):
             lo, hi = np.percentile(np.concatenate([s_vals, n_vals]), [1, 99])
             s_c = s_vals[(s_vals >= lo) & (s_vals <= hi)]
             n_c = n_vals[(n_vals >= lo) & (n_vals <= hi)]
-            ax4.hist(n_c, bins=30, density=True, alpha=0.55, color=THEME_COLORS["primary"], label="SepsisLabel=0")
-            ax4.hist(s_c, bins=30, density=True, alpha=0.50, color=THEME_COLORS["danger"], label="SepsisLabel=1")
-            ax4.set_title("Clinical Variable Statistics — Heart Rate (HR)")
-            ax4.set_xlabel("HR (beats/min)")
-            ax4.set_ylabel("Density")
-            ChartWidget.style_legend(ax4, loc="upper right")
+            ax5.hist(n_c, bins=28, density=True, alpha=0.55, color=THEME_COLORS["primary"], label="SepsisLabel=0")
+            ax5.hist(s_c, bins=28, density=True, alpha=0.50, color=THEME_COLORS["danger"], label="SepsisLabel=1")
+            ax5.set_title("Clinical Variable Distribution (Heart Rate)")
+            ax5.set_xlabel("HR (beats/min)")
+            ax5.set_ylabel("Density")
+            ChartWidget.style_legend(ax5, loc="upper right", fontsize=8)
         self.chart_var_dist.draw()
-
-        # 5. Patient Observation Statistics
-        ax5 = self.chart_obs_stats.clear_and_get_axes()
-        obs = ov["obs_per_patient"]
-        clipped = obs[obs <= 120]
-        ax5.hist(clipped, bins=40, color=THEME_COLORS["primary"], edgecolor="#FFFFFF", alpha=0.88)
-        ax5.axvline(ov["mean_obs"], color=THEME_COLORS["warning"], linestyle="--", linewidth=1.7, label=f"Mean: {ov['mean_obs']:.1f}h")
-        ax5.axvline(ov["median_obs"], color=THEME_COLORS["success"], linestyle="-.", linewidth=1.7, label=f"Median: {ov['median_obs']:.1f}h")
-        ax5.set_title(
-            f"Patient Observation Statistics (Stay Hours <= 120h Shown; Full Range {ov['min_obs']}h–{ov['max_obs']}h)"
-        )
-        ax5.set_xlabel("Hourly Observations per Patient")
-        ax5.set_ylabel("Patient Count")
-        ChartWidget.style_legend(ax5, loc="upper right")
-        self.chart_obs_stats.draw()

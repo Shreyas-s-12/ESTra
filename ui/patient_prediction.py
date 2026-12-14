@@ -1,4 +1,4 @@
-"""Patient-Level Prediction page in Premium Light Theme."""
+"""PATIENT INTELLIGENCE VIEW — Patient-level clinical timeline & sepsis probability scoring."""
 
 from __future__ import annotations
 
@@ -24,27 +24,37 @@ from PyQt6.QtWidgets import (
 )
 
 from backend.data_loader import load_patient_df
-from backend.dataset_manager import filter_patient_index
+from backend.dataset_manager import filter_patient_index, get_patient_inspection_summary
 from backend.export_manager import export_dataframe_csv
 from backend.prediction import predict_for_patient
 from backend.utils import WorkerThread
-from config import PREDICTIONS_DIR, RESEARCH_DISCLAIMER, THEME_COLORS
+from backend.xgboost_model import get_centralized_model_status
+from config import (
+    CLINICAL_COLUMNS,
+    PREDICTIONS_DIR,
+    RESEARCH_DISCLAIMER,
+    TARGET_COLUMN,
+    THEME_COLORS,
+)
 from ui.components.chart_widget import ChartWidget
 from ui.components.data_table import DataTableView, PandasTableModel
 from ui.components.metric_card import MetricCard
-from ui.styles import apply_card_shadow
+from ui.theme.components import SectionHeader, StatusPill, TelemetryBanner
+from ui.theme.light_theme import apply_panel_shadow
 
 
 class PatientPredictionPage(QWidget):
-    """Run hourly sepsis risk probability inference on individual patient CSV records."""
+    """Clinical research workstation for inspecting patient timelines and running XGBoost scoring."""
 
     status_message = pyqtSignal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._last_result: Optional[Dict[str, Any]] = None
+        self._loaded_patient_df: Optional[pd.DataFrame] = None
         self._worker: Optional[WorkerThread] = None
         self._build_ui()
+        self.refresh_readiness()
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -58,33 +68,28 @@ class PatientPredictionPage(QWidget):
         content = QWidget()
         scroll.setWidget(content)
         root = QVBoxLayout(content)
-        root.setContentsMargins(24, 18, 24, 24)
+        root.setContentsMargins(20, 16, 20, 20)
         root.setSpacing(12)
 
-        title = QLabel("Patient-Level Prediction")
-        title.setStyleSheet(f"font-size: 19pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
-        root.addWidget(title)
-
-        # Light Amber Research Disclaimer Banner
-        disc = QFrame()
-        disc.setStyleSheet(
-            f"background-color: #FFFBEB; border: 1px solid #FDE68A; "
-            f"border-left: 4px solid {THEME_COLORS['warning']}; border-radius: 8px; padding: 8px;"
+        hdr = SectionHeader(
+            title="PATIENT INTELLIGENCE VIEW",
+            subtitle="Inspect individual ICU clinical timelines and run hourly XGBoost sepsis probability estimation.",
+            uppercase_kicker="PATIENT-LEVEL PREDICTION WORKSTATION",
         )
-        disc_layout = QHBoxLayout(disc)
-        disc_layout.setContentsMargins(8, 2, 8, 2)
-        disc_lbl = QLabel(RESEARCH_DISCLAIMER)
-        disc_lbl.setWordWrap(True)
-        disc_lbl.setStyleSheet("color: #92400E; font-size: 9pt; font-weight: 600; background: transparent;")
-        disc_layout.addWidget(disc_lbl)
-        root.addWidget(disc)
+        self.ready_pill = StatusPill("Checking Model...", "neutral")
+        hdr.actions_layout.addWidget(self.ready_pill)
+        root.addWidget(hdr)
 
-        # Controls Card (2 clean rows)
+        # Mandatory Academic Research Disclaimer
+        self.disclaimer_banner = TelemetryBanner(RESEARCH_DISCLAIMER, kind="warning")
+        root.addWidget(self.disclaimer_banner)
+
+        # Patient Search & Prediction Controls
         ctrl = QFrame()
         ctrl.setObjectName("Card")
-        apply_card_shadow(ctrl)
+        apply_panel_shadow(ctrl)
         ctrl_outer = QVBoxLayout(ctrl)
-        ctrl_outer.setContentsMargins(14, 12, 14, 12)
+        ctrl_outer.setContentsMargins(14, 10, 14, 10)
         ctrl_outer.setSpacing(8)
 
         row1 = QHBoxLayout()
@@ -97,7 +102,7 @@ class PatientPredictionPage(QWidget):
         row1.addWidget(QLabel("Patient ID:"))
         self.pid_edit = QLineEdit("p000009")
         self.pid_edit.setPlaceholderText("e.g. p000009 or p100013")
-        self.pid_edit.setMaximumWidth(150)
+        self.pid_edit.setFixedWidth(135)
         row1.addWidget(self.pid_edit)
 
         self.load_only_btn = QPushButton("Load Patient")
@@ -115,7 +120,7 @@ class PatientPredictionPage(QWidget):
 
         row2 = QHBoxLayout()
         row2.setSpacing(8)
-        row2.addWidget(QLabel("Probability Threshold:"))
+        row2.addWidget(QLabel("Classification Threshold:"))
         self.thresh_spin = QDoubleSpinBox()
         self.thresh_spin.setRange(0.05, 0.95)
         self.thresh_spin.setSingleStep(0.05)
@@ -136,45 +141,75 @@ class PatientPredictionPage(QWidget):
         ctrl_outer.addLayout(row2)
         root.addWidget(ctrl)
 
-        # KPI Cards
+        # Patient Overview KPI Panels
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(12)
-        self.c_pid = MetricCard("Patient ID", "--", "Dataset", THEME_COLORS["primary"], "prediction", THEME_COLORS["light_blue"])
-        self.c_max_p = MetricCard("Max Predicted Probability", "--", "Mean probability", THEME_COLORS["warning"], "pulse", "#FFFBEB")
-        self.c_pos_h = MetricCard("Hours >= Threshold", "--", "Configured threshold", THEME_COLORS["danger"], "alert", "#FEF2F2")
-        self.c_actual = MetricCard("Actual SepsisLabel=1 Hours", "--", "Retrospective label", THEME_COLORS["success"], "check", "#F0FDF4")
-        for c in (self.c_pid, self.c_max_p, self.c_pos_h, self.c_actual):
-            c.setMinimumHeight(88)
+        self.c_pid = MetricCard("Patient ID", "--", "Dataset & observations", THEME_COLORS["primary"], "prediction", THEME_COLORS["light_blue"])
+        self.c_avail = MetricCard("Clinical Measurements", "--", "Available variables", THEME_COLORS["cyan"], "pulse", THEME_COLORS["light_cyan"])
+        self.c_max_p = MetricCard("Max Predicted Probability", "--", "Mean probability", THEME_COLORS["warning"], "alert", "#FFFBEB")
+        self.c_actual = MetricCard("Actual SepsisLabel", "--", "Threshold exceedances", THEME_COLORS["danger"], "check", "#FEF2F2")
+        for c in (self.c_pid, self.c_avail, self.c_max_p, self.c_actual):
             kpi_row.addWidget(c)
         root.addLayout(kpi_row)
 
-        # Tabs: Hourly Predictions & Risk Trend | Patient Clinical Variables
+        # Tabs: Prediction Panel | Clinical Timeline Workspace | Clinical Observations Table
         tabs = QTabWidget()
 
+        # Tab 1: Prediction Panel (Probability Trend Chart + Hourly Prediction Table)
         tab_pred = QWidget()
         pred_layout = QVBoxLayout(tab_pred)
         pred_layout.setContentsMargins(10, 10, 10, 10)
         pred_layout.setSpacing(10)
+
         self.prob_chart = ChartWidget((10.5, 3.4))
-        self.prob_chart.setMinimumHeight(290)
+        self.prob_chart.setMinimumHeight(280)
         pred_layout.addWidget(self.prob_chart)
 
         self.pred_model = PandasTableModel(highlight_missing=False, highlight_sepsis=True)
         self.pred_table = DataTableView()
         self.pred_table.setModel(self.pred_model)
-        self.pred_table.setMinimumHeight(250)
+        self.pred_table.setMinimumHeight(240)
         pred_layout.addWidget(self.pred_table)
-        tabs.addTab(tab_pred, "Hourly Predictions && Risk Trend")
+        tabs.addTab(tab_pred, "Prediction Results && Probability Trend")
 
+        # Tab 2: Clinical Timeline Workspace (User-Selectable Variables across Hours)
+        tab_time = QWidget()
+        time_layout = QVBoxLayout(tab_time)
+        time_layout.setContentsMargins(10, 10, 10, 10)
+        time_layout.setSpacing(10)
+
+        t_bar = QHBoxLayout()
+        t_bar.addWidget(QLabel("Primary Clinical Variable:"))
+        self.tl_var1_combo = QComboBox()
+        self.tl_var1_combo.addItems(CLINICAL_COLUMNS)
+        self.tl_var1_combo.setCurrentText("HR")
+        self.tl_var1_combo.currentTextChanged.connect(self._render_clinical_timeline)
+        t_bar.addWidget(self.tl_var1_combo)
+
+        t_bar.addWidget(QLabel("Secondary Variable:"))
+        self.tl_var2_combo = QComboBox()
+        self.tl_var2_combo.addItems(["None"] + CLINICAL_COLUMNS)
+        self.tl_var2_combo.setCurrentText("MAP")
+        self.tl_var2_combo.currentTextChanged.connect(self._render_clinical_timeline)
+        t_bar.addWidget(self.tl_var2_combo)
+        t_bar.addStretch()
+        time_layout.addLayout(t_bar)
+
+        self.timeline_chart = ChartWidget((10.5, 4.2))
+        self.timeline_chart.setMinimumHeight(380)
+        time_layout.addWidget(self.timeline_chart)
+        tabs.addTab(tab_time, "Clinical Timeline Workspace")
+
+        # Tab 3: Patient Clinical Observations Table
         tab_clin = QWidget()
         clin_layout = QVBoxLayout(tab_clin)
         clin_layout.setContentsMargins(10, 10, 10, 10)
         self.clin_model = PandasTableModel(highlight_missing=True, highlight_sepsis=True)
         self.clin_table = DataTableView()
         self.clin_table.setModel(self.clin_model)
-        self.clin_table.setMinimumHeight(480)
+        self.clin_table.setMinimumHeight(460)
         clin_layout.addWidget(self.clin_table)
-        tabs.addTab(tab_clin, "Patient Clinical Variables")
+        tabs.addTab(tab_clin, "Clinical Observations Table")
 
         root.addWidget(tabs, 1)
 
@@ -202,16 +237,49 @@ class PatientPredictionPage(QWidget):
         self._worker.failed.connect(self._on_failed)
         self._worker.start()
 
+    def _update_patient_overview_cards(self, pat_df: pd.DataFrame) -> None:
+        self._loaded_patient_df = pat_df
+        summ = get_patient_inspection_summary(pat_df)
+        self.c_pid.set_value(summ["patient_id"], f"{summ['dataset']} • {summ['total_observations']} hrs")
+        self.c_avail.set_value(
+            f"{summ['available_clinical_variables']} / {summ['total_clinical_variables']}",
+            f"Missing cells: {summ['missing_pct']}%",
+        )
+        sep_status = (
+            f"Positive ({summ['sepsis_pos_obs']} hrs)"
+            if summ["sepsis_positive_patient"]
+            else f"Negative ({summ['sepsis_neg_obs']} hrs)"
+        )
+        self.c_actual.set_value(sep_status, "Retrospective SepsisLabel")
+        self.clin_model.set_dataframe(pat_df)
+        self._render_clinical_timeline()
+
     def _on_patient_only_loaded(self, pat_df: pd.DataFrame) -> None:
         self.load_only_btn.setEnabled(True)
-        pid = str(pat_df["PatientID"].iloc[0])
-        ds = str(pat_df["Dataset"].iloc[0])
-        self.c_pid.set_value(pid, f"{ds} ({len(pat_df)} hrs)")
-        self.clin_model.set_dataframe(pat_df)
-        self.status_message.emit(f"Loaded {pid} clinical observations ({len(pat_df)} hrs). Click 'Run Prediction' to score.")
+        self._update_patient_overview_cards(pat_df)
+        self.c_max_p.set_value("--", "Click 'Run Prediction' to score")
+        self.status_message.emit(f"Loaded {pat_df['PatientID'].iloc[0]} ({len(pat_df)} hrs).")
+
+    def refresh_readiness(self) -> bool:
+        """Check centralized model + preprocessing artifact verification cleanly."""
+        ms = get_centralized_model_status()
+        self.ready_pill.set_state(ms["status"], ms["badge_kind"])
+        self.ready_pill.setToolTip(ms["detail"])
+        self.run_btn.setEnabled(ms["verified"])
+        return bool(ms["verified"])
 
     def _on_run_prediction(self) -> None:
         if self._worker is not None and self._worker.isRunning():
+            return
+        ms = get_centralized_model_status()
+        self.ready_pill.set_state(ms["status"], ms["badge_kind"])
+        self.ready_pill.setToolTip(ms["detail"])
+        if not ms["verified"]:
+            QMessageBox.warning(
+                self,
+                ms["status"],
+                f"Prediction cannot proceed ({ms['status']}):\n\n{ms['detail']}\n\nSee logs/estra_errors.log for details.",
+            )
             return
         ds = self.ds_combo.currentText()
         pid = self.pid_edit.text().strip()
@@ -236,33 +304,23 @@ class PatientPredictionPage(QWidget):
         pred_df: pd.DataFrame = res["predictions_df"]
         pat_df: pd.DataFrame = res["patient_df"]
 
-        self.c_pid.set_value(res["patient_id"], f"{res['dataset']} ({len(pred_df)} hrs)")
+        self._update_patient_overview_cards(pat_df)
         self.c_max_p.set_value(
             f"{res['max_probability']:.4f}",
-            f"Mean probability: {res['mean_probability']:.4f}",
-        )
-        self.c_pos_h.set_value(
-            f"{res['positive_hours_predicted']} / {len(pred_df)}",
-            f"Threshold = {res['threshold']:.2f}",
-        )
-        actual_h = res["actual_sepsis_hours"]
-        self.c_actual.set_value(
-            f"{actual_h}" if actual_h is not None else "N/A",
-            "Retrospective PhysioNet label",
+            f"Mean: {res['mean_probability']:.4f} | >= {res['threshold']:.2f}: {res['positive_hours_predicted']} hrs",
         )
 
         self.pred_model.set_dataframe(pred_df)
-        self.clin_model.set_dataframe(pat_df)
-        self._render_chart(res)
+        self._render_prob_chart(res)
         self.status_message.emit(f"Prediction complete for {res['patient_id']}.")
 
     def _on_failed(self, err: str) -> None:
         self.run_btn.setEnabled(True)
         self.load_only_btn.setEnabled(True)
         first = err.strip().splitlines()[0]
-        QMessageBox.warning(self, "Prediction Error", first)
+        QMessageBox.warning(self, "Prediction Error", f"{first}\n\nDetails written to logs/estra_errors.log.")
 
-    def _render_chart(self, res: Dict[str, Any]) -> None:
+    def _render_prob_chart(self, res: Dict[str, Any]) -> None:
         df = res["predictions_df"]
         ax = self.prob_chart.clear_and_get_axes()
 
@@ -271,25 +329,58 @@ class PatientPredictionPage(QWidget):
         ax.plot(hours, probs, marker="o", markersize=3.5, linewidth=2.2, color=THEME_COLORS["primary"], label="Predicted Probability")
         ax.axhline(res["threshold"], linestyle="--", color=THEME_COLORS["warning"], linewidth=1.4, label=f"Threshold ({res['threshold']:.2f})")
 
+        high_mask = probs >= res["threshold"]
+        if high_mask.any():
+            ax.scatter(hours[high_mask], probs[high_mask], color=THEME_COLORS["warning"], s=24, zorder=4)
+
         if "ActualSepsisLabel" in df.columns:
             sep_mask = df["ActualSepsisLabel"].to_numpy() == 1
             if sep_mask.any():
                 ax.fill_between(
-                    hours,
-                    0,
-                    1,
-                    where=sep_mask,
-                    color=THEME_COLORS["danger"],
-                    alpha=0.14,
+                    hours, 0, 1, where=sep_mask, color=THEME_COLORS["danger"], alpha=0.14,
                     label="Actual SepsisLabel=1 (Retrospective)",
                 )
 
         ax.set_ylim(-0.03, 1.05)
-        ax.set_title(f"Patient {res['patient_id']} ({res['dataset']}) — Hourly Predicted Sepsis Risk Probability")
+        ax.set_title(f"Patient {res['patient_id']} ({res['dataset']}) — Hourly Predicted Probability Trend")
         ax.set_xlabel("ICU Hour")
         ax.set_ylabel("Predicted Probability")
         ChartWidget.style_legend(ax, loc="upper left")
         self.prob_chart.draw()
+
+    def _render_clinical_timeline(self) -> None:
+        if self._loaded_patient_df is None or self._loaded_patient_df.empty:
+            return
+        df = self._loaded_patient_df
+        v1 = self.tl_var1_combo.currentText()
+        v2 = self.tl_var2_combo.currentText()
+
+        ax = self.timeline_chart.clear_and_get_axes()
+        valid1 = df.dropna(subset=[v1])
+        if not valid1.empty:
+            ax.plot(valid1["Hour"], valid1[v1], marker="o", markersize=4, linewidth=2.0, color=THEME_COLORS["primary"], label=v1)
+        ax.set_xlabel("ICU Hour")
+        ax.set_ylabel(v1, color=THEME_COLORS["primary"])
+
+        if v2 and v2 != "None" and v2 != v1:
+            ax2 = ax.twinx()
+            ax2.spines["top"].set_visible(False)
+            ax2.spines["right"].set_color(THEME_COLORS["border"])
+            ax2.tick_params(colors=THEME_COLORS["cyan"], labelsize=8.5)
+            valid2 = df.dropna(subset=[v2])
+            if not valid2.empty:
+                ax2.plot(valid2["Hour"], valid2[v2], marker="s", markersize=3.5, linewidth=1.8, linestyle="--", color=THEME_COLORS["cyan"], label=v2)
+            ax2.set_ylabel(v2, color="#0891B2")
+
+        if TARGET_COLUMN in df.columns:
+            sep_rows = df[df[TARGET_COLUMN] == 1]
+            if not sep_rows.empty:
+                ax.axvspan(sep_rows["Hour"].min(), sep_rows["Hour"].max(), color=THEME_COLORS["danger"], alpha=0.12, label="Actual SepsisLabel=1")
+
+        pid = str(df["PatientID"].iloc[0])
+        ax.set_title(f"Clinical Timeline — Patient {pid} ({v1}" + (f" & {v2}" if v2 not in ("None", v1) else "") + ")")
+        ChartWidget.style_legend(ax, loc="upper left")
+        self.timeline_chart.draw()
 
     def _on_export_csv(self) -> None:
         if self._last_result is None:

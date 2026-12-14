@@ -4,23 +4,49 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+import json
 from typing import Any, Dict, List, Optional
 
+import joblib
 import numpy as np
 import pandas as pd
 
 from backend.data_loader import (
+    PREPROCESSED_SPLIT_DIRS,
+    SPLIT_FOLDER_SOURCES,
     discover_datasets,
     list_patient_ids,
+    list_preprocessed_patient_ids,
     load_patient_df,
+    load_preprocessed_patient_df,
+    load_split_folder_patient_df,
+    resolve_dataset_source,
 )
 from backend.utils import get_logger
 from config import (
     CLINICAL_COLUMNS,
+    CONFUSION_MATRIX_PNG,
+    EVALUATION_METRICS_CSV,
+    EVALUATION_METRICS_JSON,
     EXISTING_CLINICAL_SUMMARY_CSV,
     EXISTING_DATASET_SUMMARY_CSV,
     EXISTING_PATIENT_SUMMARY_CSV,
+    FEATURE_IMPORTANCE_PNG,
+    FEATURE_NAMES_PATH,
+    IMPUTER_PATH,
+    MODEL_EVAL_REPORT_TXT,
+    MODEL_METADATA_PATH,
+    PATIENT_SPLITS_PATH,
+    PR_CURVE_PNG,
+    PREPROCESSED_SPLITS_CACHE_PATH,
+    PREPROCESSING_META_PATH,
+    PREPROCESSING_PIPELINE_PATH,
+    ROC_CURVE_PNG,
+    SCALER_PATH,
+    SPLIT_ASSIGNMENTS_CSV,
     TARGET_COLUMN,
+    XGBOOST_MODEL_PATH,
+    XGBOOST_NATIVE_PATH,
 )
 
 LOGGER = get_logger("ESTra.DatasetManager")
@@ -202,6 +228,224 @@ def get_patient_inspection_summary(df_patient: pd.DataFrame) -> Dict[str, Any]:
         "sepsis_neg_obs": neg_obs,
         "sepsis_positive_patient": pos_obs > 0,
     }
+
+
+def get_preprocessed_dataset_status() -> Dict[str, Any]:
+    """Verify 70:30 split folders, preprocessed split CSVs, and saved imputer/scaler artifacts on disk."""
+    counts = {
+        label: len(list(folder.glob("*.csv"))) if folder.is_dir() else 0
+        for label, folder in PREPROCESSED_SPLIT_DIRS.items()
+    }
+    split_folder_counts = {
+        label: sum(len(list(f.glob("*.csv"))) if f.is_dir() else 0 for _, _, f in srcs)
+        for label, srcs in SPLIT_FOLDER_SOURCES.items()
+    }
+    total_files = sum(counts.values())
+    artifacts_ok = all(
+        p.is_file()
+        for p in (
+            IMPUTER_PATH,
+            SCALER_PATH,
+            FEATURE_NAMES_PATH,
+            PREPROCESSING_META_PATH,
+            PREPROCESSING_PIPELINE_PATH,
+            PREPROCESSED_SPLITS_CACHE_PATH,
+            SPLIT_ASSIGNMENTS_CSV,
+        )
+    )
+    return {
+        "available": artifacts_ok and (total_files > 0 or sum(split_folder_counts.values()) > 0),
+        "counts": counts,
+        "split_folder_counts": split_folder_counts,
+        "total_files": total_files,
+        "artifacts_ok": artifacts_ok,
+    }
+
+
+def filter_preprocessed_patient_index(
+    split_label: str = "All Preprocessed Training Data",
+    search_query: str = "",
+    sepsis_filter: str = "All",
+) -> pd.DataFrame:
+    """Return patient index for 70:30 preprocessed CSVs verified against files on disk (never raw)."""
+    spec = resolve_dataset_source("Preprocessed Dataset", split_label)
+    searched_paths = [str(folder) for _, _, folder in spec["sources"]]
+    disk_ids = set(list_preprocessed_patient_ids(split_label))
+    if not disk_ids:
+        raise FileNotFoundError(
+            f"Preprocessing required: 0 preprocessed CSV files found in {', '.join(searched_paths)}."
+        )
+
+    split_file = SPLIT_ASSIGNMENTS_CSV if SPLIT_ASSIGNMENTS_CSV.is_file() else PATIENT_SPLITS_PATH
+    if split_file.is_file():
+        df = pd.read_csv(split_file)
+        if spec["split_filter"] is not None:
+            df = df[df["split"] == spec["split_filter"]].copy()
+        if spec["dataset_filter"] is not None:
+            df = df[df["dataset"] == spec["dataset_filter"]].copy()
+        df = df[df["patient_id"].isin(disk_ids)].copy()
+        df["preprocessed_split"] = df["split"].map({"train": "Training", "test": "Testing"})
+    else:
+        df = pd.DataFrame({"patient_id": sorted(disk_ids), "preprocessed_split": split_label})
+
+    if sepsis_filter == "Sepsis-Positive" and "sepsis_positive" in df.columns:
+        df = df[df["sepsis_positive"] == 1]
+    elif sepsis_filter == "Non-Sepsis" and "sepsis_positive" in df.columns:
+        df = df[df["sepsis_positive"] == 0]
+
+    if search_query.strip():
+        q = search_query.strip().lower()
+        df = df[df["patient_id"].astype(str).str.lower().str.contains(q, na=False)]
+
+    if "patient_id" in df.columns and not df.empty:
+        df = df.sort_values("patient_id")
+    return df.reset_index(drop=True)
+
+
+def filter_split_folder_index(
+    selection_label: str,
+    search_query: str = "",
+    sepsis_filter: str = "All",
+) -> pd.DataFrame:
+    """Return patient index for Raw A/B or dataset/splits/{training,testing}/{A,B} selections."""
+    if selection_label in ("Raw Training Set A", "Original Training Set A", "Training Set A"):
+        return filter_patient_index("Training Set A", search_query, sepsis_filter)
+    if selection_label in ("Raw Training Set B", "Original Training Set B", "Training Set B"):
+        return filter_patient_index("Training Set B", search_query, sepsis_filter)
+
+    spec = resolve_dataset_source("Raw Dataset", selection_label)
+    sources = spec["sources"]
+    disk_ids: set[str] = set()
+    searched = []
+    for _, _, folder in sources:
+        searched.append(str(folder))
+        if folder and folder.is_dir():
+            disk_ids.update(p.stem for p in folder.glob("*.csv"))
+    if not disk_ids:
+        raise FileNotFoundError(
+            f"No split CSV files found for '{selection_label}' in {', '.join(searched)}."
+        )
+
+    split_file = SPLIT_ASSIGNMENTS_CSV if SPLIT_ASSIGNMENTS_CSV.is_file() else PATIENT_SPLITS_PATH
+    if split_file.is_file():
+        df = pd.read_csv(split_file)
+        df = df[df["patient_id"].isin(disk_ids)].copy()
+    else:
+        df = get_patient_index()
+        df = df[df["patient_id"].isin(disk_ids)].copy()
+
+    if "split" in df.columns:
+        df["split_label"] = df["split"].map({"train": "Training", "test": "Testing"})
+
+    if sepsis_filter == "Sepsis-Positive" and "sepsis_positive" in df.columns:
+        df = df[df["sepsis_positive"] == 1]
+    elif sepsis_filter == "Non-Sepsis" and "sepsis_positive" in df.columns:
+        df = df[df["sepsis_positive"] == 0]
+
+    if search_query.strip():
+        q = search_query.strip().lower()
+        df = df[df["patient_id"].astype(str).str.lower().str.contains(q, na=False)]
+
+    if "patient_id" in df.columns and not df.empty:
+        df = df.sort_values("patient_id")
+    return df.reset_index(drop=True)
+
+
+def load_paginated_split_rows(
+    selection_label: str,
+    patient_ids: Optional[List[str]] = None,
+    max_patients: int = 25,
+) -> pd.DataFrame:
+    """Load up to `max_patients` hourly rows from Original A/B or dataset/splits/ folders."""
+    idx_df = filter_split_folder_index(selection_label)
+    ids = patient_ids if patient_ids is not None else idx_df["patient_id"].astype(str).tolist()
+    selected = ids[:max_patients]
+    if not selected:
+        return pd.DataFrame()
+    frames = [load_split_folder_patient_df(selection_label, pid) for pid in selected]
+    return pd.concat(frames, ignore_index=True)
+
+
+def get_system_status_checks() -> Dict[str, Any]:
+    """Perform genuine backend artifact, deserialization, and schema verification checks."""
+    from backend.xgboost_model import get_centralized_model_status
+
+    ds_status = get_dataset_status()
+    dataset_connected = bool(ds_status.get("available"))
+
+    prep_st = get_preprocessed_dataset_status()
+    prep_verified = False
+    prep_meta: Dict[str, Any] = {}
+    if prep_st["artifacts_ok"]:
+        try:
+            prep_pipeline = joblib.load(PREPROCESSING_PIPELINE_PATH)
+            _ = joblib.load(IMPUTER_PATH)
+            _ = joblib.load(SCALER_PATH)
+            with open(PREPROCESSING_META_PATH, "r", encoding="utf-8") as fh:
+                prep_meta = json.load(fh)
+            ver = prep_meta.get("verification", {})
+            prep_verified = (
+                bool(getattr(prep_pipeline, "is_fitted", False))
+                and bool(ver.get("passed"))
+                and int(ver.get("post_nan_count", -1)) == 0
+                and int(ver.get("post_inf_count", -1)) == 0
+            )
+        except Exception:  # noqa: BLE001
+            prep_verified = False
+
+    model_status_info = get_centralized_model_status()
+    model_verified = bool(model_status_info["verified"])
+    model_meta = dict(model_status_info.get("model_metadata") or {})
+
+    eval_completed = False
+    eval_metrics: Dict[str, Any] = {}
+    if (
+        EVALUATION_METRICS_JSON.is_file()
+        and EVALUATION_METRICS_CSV.is_file()
+        and MODEL_EVAL_REPORT_TXT.is_file()
+        and all(
+            p.is_file()
+            for p in (CONFUSION_MATRIX_PNG, ROC_CURVE_PNG, PR_CURVE_PNG, FEATURE_IMPORTANCE_PNG)
+        )
+    ):
+        try:
+            with open(EVALUATION_METRICS_JSON, "r", encoding="utf-8") as fh:
+                eval_metrics = json.load(fh)
+            eval_completed = "auroc" in eval_metrics and "test_observations" in eval_metrics
+        except Exception:  # noqa: BLE001
+            eval_completed = False
+
+    return {
+        "dataset_connected": dataset_connected,
+        "preprocessing_verified": prep_verified,
+        "model_trained": model_verified,
+        "model_status": model_status_info["status"],
+        "model_status_info": model_status_info,
+        "evaluation_completed": eval_completed,
+        "prediction_ready": model_verified,
+        "dataset_status": ds_status,
+        "preprocessing_status": prep_st,
+        "model_metadata": model_meta,
+        "evaluation_metrics": eval_metrics,
+    }
+
+
+def load_paginated_preprocessed_rows(
+    split_label: str,
+    patient_ids: Optional[List[str]] = None,
+    max_patients: int = 25,
+) -> pd.DataFrame:
+    """Load controlled multi-patient hourly rows from preprocessed CSVs."""
+    ids = (
+        patient_ids
+        if patient_ids is not None
+        else filter_preprocessed_patient_index(split_label)["patient_id"].astype(str).tolist()
+    )
+    selected_ids = ids[:max_patients]
+    if not selected_ids:
+        return pd.DataFrame()
+    frames = [load_preprocessed_patient_df(split_label, pid) for pid in selected_ids]
+    return pd.concat(frames, ignore_index=True)
 
 
 def load_paginated_dataset_rows(
