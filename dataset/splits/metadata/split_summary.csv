@@ -1,0 +1,9 @@
+group,patients,sepsis_patients,non_sepsis_patients,observations,sepsis_obs,non_sepsis_obs
+Training Set A — Original,20336,1790,18546,790215,17136,773079
+Training Set A — Training (70%),14235,1253,12982,552665,11999,540666
+Training Set A — Testing (30%),6101,537,5564,237550,5137,232413
+Training Set B — Original,20000,1142,18858,761995,10780,751215
+Training Set B — Training (70%),14000,799,13201,534669,7543,527126
+Training Set B — Testing (30%),6000,343,5657,227326,3237,224089
+Combined Training (A + B),28235,2052,26183,1087334,19542,1067792
+Combined Testing (A + B),12101,880,11221,464876,8374,456502

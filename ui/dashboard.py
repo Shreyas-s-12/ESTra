@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 )
 
 from backend.clinical_analysis import get_variable_distribution
-from backend.dataset_manager import get_dashboard_overview, get_system_status_checks
+from backend.dataset_manager import get_dashboard_overview, get_dataset_validation_summary, get_system_status_checks
 from backend.xgboost_model import get_centralized_model_status
 from backend.utils import WorkerThread
 from config import (
@@ -191,7 +191,7 @@ class DashboardPage(QWidget):
         qp_lay = QVBoxLayout(self.quality_panel)
         qp_lay.setContentsMargins(14, 12, 14, 12)
         qp_lay.setSpacing(6)
-        qp_hdr = QLabel("Dataset Quality Overview")
+        qp_hdr = QLabel("Dataset Validation & Pipeline Verification")
         qp_hdr.setStyleSheet(f"font-size: 10.2pt; font-weight: 700; color: {THEME_COLORS['text_main']};")
         qp_lay.addWidget(qp_hdr)
         self.quality_rows = QVBoxLayout()
@@ -252,6 +252,7 @@ class DashboardPage(QWidget):
             ov = get_dashboard_overview()
             if ov.get("available"):
                 ov["hr_dist"] = get_variable_distribution("HR")
+                ov["validation"] = get_dataset_validation_summary()
             return ov
 
         self._worker = WorkerThread(_fetch)
@@ -261,7 +262,8 @@ class DashboardPage(QWidget):
 
     def _on_loaded(self, ov: Dict[str, Any]) -> None:
         if not ov.get("available"):
-            self._set_unavailable("No processed CSV or raw PSV files found under dataset/.")
+            diag = ov.get("diagnostic_message") or "Dataset discovery reported zero patient CSV/PSV files."
+            self._set_unavailable(diag)
             return
 
         tot = ov["total_patients"]
@@ -272,7 +274,11 @@ class DashboardPage(QWidget):
         tot_obs = ov["total_observations"]
 
         # Status strip
-        self.pill_dataset.set_state("Dataset: Available (CSV)", "success")
+        st_info = ov.get("status", {})
+        c_cnt = int(st_info.get("total_csv_count", 0))
+        p_cnt = int(st_info.get("total_psv_count", 0))
+        fmt_lbl = "CSV + PSV" if (c_cnt > 0 and p_cnt > 0) else ("CSV" if c_cnt > 0 else "PSV")
+        self.pill_dataset.set_state(f"Dataset: Available ({fmt_lbl})", "success")
         self.pill_set_a.set_state(f"Set A: {a_cnt:,} files", "info")
         self.pill_set_b.set_state(f"Set B: {b_cnt:,} files", "cyan")
         self.pill_total.set_state(f"Total Patients: {tot:,}", "neutral")
@@ -311,22 +317,17 @@ class DashboardPage(QWidget):
         self.var_summary_model.set_dataframe(tbl.reset_index(drop=True))
 
     def _populate_quality_panel(self, ov: Dict[str, Any]) -> None:
-        clin_df = ov.get("clinical_summary_df")
-        overall_miss = "--"
-        high_avail = "--"
-        if clin_df is not None and not clin_df.empty:
-            overall_miss = f"{clin_df['missing_pct'].mean():.2f}%"
-            high_avail = f"{int((clin_df['availability_pct'] >= 80.0).sum())} / 40 (>=80%)"
-
+        val = ov.get("validation") or get_dataset_validation_summary()
         self._fill_kv_layout(
             self.quality_rows,
             [
-                ("Primary Storage", "Individual Patient CSVs"),
-                ("Total Hourly Rows", f"{ov['total_observations']:,}"),
-                ("Mean Variable Missingness", overall_miss),
-                ("High-Availability Vars", high_avail),
-                ("Stay Length (Mean / Med)", f"{ov['mean_obs']:.1f}h / {ov['median_obs']:.1f}h"),
-                ("Stay Bounds (Min - Max)", f"{ov['min_obs']}h – {ov['max_obs']}h"),
+                ("Raw PSV / Converted CSVs", f"{val['total_raw_psv_files']:,} PSV / {val['total_converted_csv_files']:,} CSV"),
+                ("Preprocessed 70:30 CSVs", f"{val['total_preprocessed_split_csvs']:,} files ({val['preprocessing_status']})"),
+                ("Unique Patients / Duplicates", f"{val['total_unique_patients']:,} unique ({val['duplicate_patient_ids_count']} dups)"),
+                ("Total Hourly Rows / Missing %", f"{val['total_hourly_observations']:,} rows ({val['missing_value_pct']:.2f}%)"),
+                ("Sepsis+ / Non-Sepsis Pts", f"{val['sepsis_positive_patients']:,} / {val['non_sepsis_patients']:,}"),
+                ("Invalid Patient Files", f"{val['invalid_patient_file_count']:,}"),
+                ("70:30 Train / Test Split", f"{val['training_patient_count']:,} / {val['testing_patient_count']:,} ({'Verified' if val['split_70_30_verified'] else 'Check'})"),
             ],
         )
 
@@ -392,12 +393,21 @@ class DashboardPage(QWidget):
         )
 
     def _on_failed(self, err: str) -> None:
-        self._set_unavailable(err.strip().splitlines()[0])
+        self._set_unavailable(err.strip())
 
     def _set_unavailable(self, reason: str) -> None:
         self.pill_dataset.set_state("Dataset: Unavailable", "danger")
-        self.dataset_status_updated.emit(False, f"Unavailable:\n{reason}")
-        self.status_message.emit(f"Dataset error: {reason}")
+        self.pill_dataset.setToolTip(reason)
+        short_line = reason.strip().splitlines()[0] if reason.strip() else "Dataset unavailable"
+        self.dataset_status_updated.emit(False, f"Unavailable:\n{short_line}")
+        self.status_message.emit(f"Dataset error: {short_line}")
+        self._fill_kv_layout(
+            self.quality_rows,
+            [
+                ("Dataset Status", "Unavailable — see details"),
+                ("Diagnostic Info", reason[:420] + ("..." if len(reason) > 420 else "")),
+            ],
+        )
 
     def _render_charts(self, ov: Dict[str, Any]) -> None:
         # 1. Sepsis vs Non-Sepsis Distribution

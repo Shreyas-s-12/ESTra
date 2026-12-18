@@ -396,5 +396,7 @@ class ClinicalAnalysisPage(QWidget):
         self.chart_corr.draw()
 
     def _on_error(self, err: str) -> None:
-        first_line = err.strip().splitlines()[0]
-        QMessageBox.warning(self, "Clinical Analysis Error", first_line)
+        clean_err = err.strip()
+        short = clean_err.splitlines()[0] if clean_err else "Unknown Clinical Analysis error"
+        self.status_message.emit(f"Clinical Analysis Error: {short}")
+        QMessageBox.warning(self, "Clinical Analysis Error", clean_err)

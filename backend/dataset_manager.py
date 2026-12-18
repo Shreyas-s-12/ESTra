@@ -15,12 +15,15 @@ from backend.data_loader import (
     PREPROCESSED_SPLIT_DIRS,
     SPLIT_FOLDER_SOURCES,
     discover_datasets,
+    format_dataset_diagnostic_error,
+    invalidate_dataset_inventory,
     list_patient_ids,
     list_preprocessed_patient_ids,
     load_patient_df,
     load_preprocessed_patient_df,
     load_split_folder_patient_df,
     resolve_dataset_source,
+    scan_dataset_inventory,
 )
 from backend.utils import get_logger
 from config import (
@@ -50,82 +53,142 @@ from config import (
 )
 
 LOGGER = get_logger("ESTra.DatasetManager")
+_INDEX_CACHE_LOCK = threading.Lock() if False else None  # keep lightweight module globals
+_CACHED_INDEX_SIG: Optional[tuple[int, int, int, int]] = None
+_LAST_INVALID_FILE_COUNT: int = 0
+_LAST_DUPLICATE_IDS: List[str] = []
 
 
-def get_dataset_status() -> Dict[str, Any]:
-    """Return live file-system status for Training Set A and Training Set B."""
-    info = discover_datasets()
+def get_dataset_status(force_refresh: bool = False) -> Dict[str, Any]:
+    """Return recursive file-system status & diagnostics for Training Set A and Training Set B."""
+    inv = scan_dataset_inventory(force_refresh=force_refresh)
+    info = discover_datasets(force_refresh=False)
     set_a_ok = bool(info["Training Set A"]["available"])
     set_b_ok = bool(info["Training Set B"]["available"])
-    total_csv = int(info["Training Set A"]["csv_count"]) + int(info["Training Set B"]["csv_count"])
-    total_psv = int(info["Training Set A"]["psv_count"]) + int(info["Training Set B"]["psv_count"])
+    total_csv = int(inv["total_csv_files"])
+    total_psv = int(inv["total_psv_files"])
+    avail = set_a_ok or set_b_ok
     return {
-        "available": set_a_ok or set_b_ok,
+        "available": avail,
         "set_a_available": set_a_ok,
         "set_b_available": set_b_ok,
         "set_a_csv_count": int(info["Training Set A"]["csv_count"]),
         "set_b_csv_count": int(info["Training Set B"]["csv_count"]),
         "set_a_psv_count": int(info["Training Set A"]["psv_count"]),
         "set_b_psv_count": int(info["Training Set B"]["psv_count"]),
+        "set_a_resolved_count": int(info["Training Set A"]["resolved_count"]),
+        "set_b_resolved_count": int(info["Training Set B"]["resolved_count"]),
         "total_csv_count": total_csv,
         "total_psv_count": total_psv,
+        "project_root": inv["project_root"],
+        "dataset_dir": inv["dataset_dir"],
+        "directories_searched": inv["directories_searched"],
+        "diagnostic_message": "" if avail else format_dataset_diagnostic_error(inv),
         "details": info,
     }
 
 
-def _summarize_patient_file(args: tuple[str, str]) -> Dict[str, Any]:
+def _summarize_patient_file(args: tuple[str, str]) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
     split_name, pid = args
-    df = load_patient_df(split_name, pid, include_metadata=False)
-    n_obs = len(df)
-    pos_obs = int((df[TARGET_COLUMN] == 1).sum())
-    neg_obs = int((df[TARGET_COLUMN] == 0).sum())
-    clin_miss = int(df[CLINICAL_COLUMNS].isna().sum().sum())
-    clin_total = n_obs * len(CLINICAL_COLUMNS)
-    age_s = df["Age"].dropna()
-    gender_s = df["Gender"].dropna()
-    return {
-        "patient_id": pid,
-        "dataset": split_name,
-        "observations": n_obs,
-        "sepsis_positive": 1 if pos_obs > 0 else 0,
-        "sepsis_pos_obs": pos_obs,
-        "sepsis_neg_obs": neg_obs,
-        "age": float(age_s.iloc[0]) if not age_s.empty else np.nan,
-        "gender": float(gender_s.iloc[0]) if not gender_s.empty else np.nan,
-        "clinical_missing_cells": clin_miss,
-        "clinical_total_cells": clin_total,
-        "clinical_missing_pct": round(100.0 * clin_miss / clin_total, 2) if clin_total else 0.0,
-    }
+    try:
+        df = load_patient_df(split_name, pid, include_metadata=False)
+        n_obs = len(df)
+        pos_obs = int((df[TARGET_COLUMN] == 1).sum())
+        neg_obs = int((df[TARGET_COLUMN] == 0).sum())
+        clin_miss = int(df[CLINICAL_COLUMNS].isna().sum().sum())
+        clin_total = n_obs * len(CLINICAL_COLUMNS)
+        age_s = df["Age"].dropna()
+        gender_s = df["Gender"].dropna()
+        return {
+            "patient_id": pid,
+            "dataset": split_name,
+            "observations": n_obs,
+            "sepsis_positive": 1 if pos_obs > 0 else 0,
+            "sepsis_pos_obs": pos_obs,
+            "sepsis_neg_obs": neg_obs,
+            "age": float(age_s.iloc[0]) if not age_s.empty else np.nan,
+            "gender": float(gender_s.iloc[0]) if not gender_s.empty else np.nan,
+            "clinical_missing_cells": clin_miss,
+            "clinical_total_cells": clin_total,
+            "clinical_missing_pct": round(100.0 * clin_miss / clin_total, 2) if clin_total else 0.0,
+        }, None
+    except Exception as exc:  # noqa: BLE001
+        return None, f"{split_name}/{pid}: {exc}"
+
+
+def invalidate_patient_index_cache() -> None:
+    """Clear cached patient index and recursive disk inventory."""
+    global _CACHED_INDEX_SIG
+    _CACHED_INDEX_SIG = None
+    _build_patient_index_cached.cache_clear()
+    invalidate_dataset_inventory()
 
 
 @lru_cache(maxsize=1)
-def get_patient_index() -> pd.DataFrame:
-    """Return patient-level index across Training Set A and B verified against disk counts."""
-    status = get_dataset_status()
-    if not status["available"]:
-        raise FileNotFoundError(
-            "No processed CSV or raw PSV patient files were found under dataset/."
-        )
-
-    expected_a = status["set_a_csv_count"] or status["set_a_psv_count"]
-    expected_b = status["set_b_csv_count"] or status["set_b_psv_count"]
+def _build_patient_index_cached(sig: tuple[int, int, int, int]) -> pd.DataFrame:
+    global _LAST_INVALID_FILE_COUNT, _LAST_DUPLICATE_IDS
+    expected_a, expected_b = sig[2], sig[3]
 
     if EXISTING_PATIENT_SUMMARY_CSV.is_file():
-        df = pd.read_csv(EXISTING_PATIENT_SUMMARY_CSV)
-        cnt_a = int((df["dataset"] == "Training Set A").sum())
-        cnt_b = int((df["dataset"] == "Training Set B").sum())
-        if cnt_a == expected_a and cnt_b == expected_b:
-            return df
+        try:
+            df = pd.read_csv(EXISTING_PATIENT_SUMMARY_CSV)
+            cnt_a = int((df["dataset"] == "Training Set A").sum())
+            cnt_b = int((df["dataset"] == "Training Set B").sum())
+            if cnt_a == expected_a and cnt_b == expected_b and not df.empty:
+                _LAST_INVALID_FILE_COUNT = 0
+                dup_ids = df[df.duplicated(subset=["patient_id"], keep=False)]["patient_id"].astype(str).unique().tolist()
+                _LAST_DUPLICATE_IDS = dup_ids
+                return df
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("Failed reading cached patient_summary.csv (%s); rebuilding live index.", exc)
 
-    LOGGER.info("Computing live patient index from patient files on disk...")
+    LOGGER.info("Computing live patient index recursively from patient files on disk...")
     pairs: List[tuple[str, str]] = []
+    seen_pids: set[str] = set()
+    dup_pids: List[str] = []
     for split_name in ("Training Set A", "Training Set B"):
         for pid in list_patient_ids(split_name):
-            pairs.append((split_name, pid))
+            if pid in seen_pids:
+                dup_pids.append(pid)
+            else:
+                seen_pids.add(pid)
+                pairs.append((split_name, pid))
 
+    _LAST_DUPLICATE_IDS = dup_pids
     with ThreadPoolExecutor(max_workers=8) as executor:
-        rows = list(executor.map(_summarize_patient_file, pairs))
+        results = list(executor.map(_summarize_patient_file, pairs))
+
+    rows = [r for r, e in results if r is not None]
+    errors = [e for r, e in results if e is not None]
+    _LAST_INVALID_FILE_COUNT = len(errors)
+    if errors:
+        LOGGER.error("Patient index errors (%d): %s", len(errors), "; ".join(errors[:5]))
+    if not rows:
+        raise RuntimeError(format_dataset_diagnostic_error(file_errors=errors))
     return pd.DataFrame(rows)
+
+
+def get_patient_index(force_refresh: bool = False) -> pd.DataFrame:
+    """Return deduplicated patient-level index across Training Set A and B verified against disk counts."""
+    global _CACHED_INDEX_SIG
+    status = get_dataset_status(force_refresh=force_refresh)
+    if not status["available"]:
+        status = get_dataset_status(force_refresh=True)
+    if not status["available"]:
+        raise FileNotFoundError(
+            status.get("diagnostic_message") or format_dataset_diagnostic_error()
+        )
+
+    sig = (
+        int(status["total_csv_count"]),
+        int(status["total_psv_count"]),
+        int(status["set_a_resolved_count"]),
+        int(status["set_b_resolved_count"]),
+    )
+    if force_refresh or (_CACHED_INDEX_SIG is not None and _CACHED_INDEX_SIG != sig):
+        _build_patient_index_cached.cache_clear()
+    _CACHED_INDEX_SIG = sig
+    return _build_patient_index_cached(sig)
 
 
 def filter_patient_index(
@@ -151,7 +214,11 @@ def get_dashboard_overview() -> Dict[str, Any]:
     """Compute real dataset overview metrics and chart arrays for the Overview Dashboard."""
     status = get_dataset_status()
     if not status["available"]:
-        return {"available": False, "status": status}
+        return {
+            "available": False,
+            "status": status,
+            "diagnostic_message": status.get("diagnostic_message") or format_dataset_diagnostic_error(),
+        }
 
     patient_df = get_patient_index()
     set_a = patient_df[patient_df["dataset"] == "Training Set A"]
@@ -375,6 +442,10 @@ def get_system_status_checks() -> Dict[str, Any]:
 
     prep_st = get_preprocessed_dataset_status()
     prep_verified = False
+    split_70_30_verified = False
+    leakage_free = False
+    train_pts_cnt = 0
+    test_pts_cnt = 0
     prep_meta: Dict[str, Any] = {}
     if prep_st["artifacts_ok"]:
         try:
@@ -384,11 +455,30 @@ def get_system_status_checks() -> Dict[str, Any]:
             with open(PREPROCESSING_META_PATH, "r", encoding="utf-8") as fh:
                 prep_meta = json.load(fh)
             ver = prep_meta.get("verification", {})
+            splits_df = pd.read_csv(SPLIT_ASSIGNMENTS_CSV)
+            train_ids = set(splits_df.loc[splits_df["split"] == "train", "patient_id"].astype(str))
+            test_ids = set(splits_df.loc[splits_df["split"] == "test", "patient_id"].astype(str))
+            leakage_free = len(train_ids & test_ids) == 0 and (len(train_ids) + len(test_ids)) == len(splits_df)
+            train_pts_cnt = len(train_ids)
+            test_pts_cnt = len(test_ids)
+            ratio_train = train_pts_cnt / max(1, len(splits_df))
+            split_70_30_verified = leakage_free and abs(ratio_train - 0.70) <= 0.01
+
+            ss = prep_meta.get("split_summary", {})
+            meta_train_pts = int(ss.get("train", {}).get("patients", 0))
+            meta_test_pts = int(ss.get("test", {}).get("patients", 0))
+            scope_matches_splits = (meta_train_pts + meta_test_pts) == len(splits_df) or (
+                prep_meta.get("dataset_scope") in ("Training Set A", "Training Set B") and meta_train_pts > 0
+            )
+            csv_files_ok = prep_st["total_files"] > 0 and prep_st["total_files"] == (meta_train_pts + meta_test_pts)
             prep_verified = (
                 bool(getattr(prep_pipeline, "is_fitted", False))
                 and bool(ver.get("passed"))
                 and int(ver.get("post_nan_count", -1)) == 0
                 and int(ver.get("post_inf_count", -1)) == 0
+                and split_70_30_verified
+                and scope_matches_splits
+                and csv_files_ok
             )
         except Exception:  # noqa: BLE001
             prep_verified = False
@@ -418,6 +508,10 @@ def get_system_status_checks() -> Dict[str, Any]:
     return {
         "dataset_connected": dataset_connected,
         "preprocessing_verified": prep_verified,
+        "split_70_30_verified": split_70_30_verified,
+        "leakage_free": leakage_free,
+        "train_patients": train_pts_cnt,
+        "test_patients": test_pts_cnt,
         "model_trained": model_verified,
         "model_status": model_status_info["status"],
         "model_status_info": model_status_info,
@@ -425,8 +519,59 @@ def get_system_status_checks() -> Dict[str, Any]:
         "prediction_ready": model_verified,
         "dataset_status": ds_status,
         "preprocessing_status": prep_st,
+        "preprocessing_metadata": prep_meta,
         "model_metadata": model_meta,
         "evaluation_metrics": eval_metrics,
+    }
+
+
+def get_dataset_validation_summary() -> Dict[str, Any]:
+    """Compute genuine live validation report across raw PSV, converted CSV, processed split CSV, and 70:30 checks."""
+    ds_status = get_dataset_status(force_refresh=False)
+    checks = get_system_status_checks()
+    inv = scan_dataset_inventory(force_refresh=False)
+
+    if ds_status["available"]:
+        pat_df = get_patient_index()
+        unique_patients = int(pat_df["patient_id"].nunique())
+        tot_obs = int(pat_df["observations"].sum())
+        sep_pts = int((pat_df["sepsis_positive"] == 1).sum())
+        non_pts = int((pat_df["sepsis_positive"] == 0).sum())
+        tot_miss_cells = int(pat_df["clinical_missing_cells"].sum()) if "clinical_missing_cells" in pat_df.columns else 0
+        tot_clin_cells = int(pat_df["clinical_total_cells"].sum()) if "clinical_total_cells" in pat_df.columns else (tot_obs * len(CLINICAL_COLUMNS))
+        miss_pct = round(100.0 * tot_miss_cells / tot_clin_cells, 2) if tot_clin_cells else 0.0
+    else:
+        unique_patients = tot_obs = sep_pts = non_pts = tot_miss_cells = tot_clin_cells = 0
+        miss_pct = 0.0
+
+    prep_st = checks["preprocessing_status"]
+    prep_verified = checks["preprocessing_verified"]
+    split_ok = checks["split_70_30_verified"]
+    return {
+        "available": ds_status["available"],
+        "total_raw_psv_files": int(inv.get("total_psv_files", 0)),
+        "total_converted_csv_files": int(inv["processed_csv_counts"]["Training Set A"] + inv["processed_csv_counts"]["Training Set B"]),
+        "total_preprocessed_split_csvs": int(prep_st.get("total_files", 0)),
+        "total_csv_files": int(inv.get("total_csv_files", 0)),
+        "total_unique_patients": unique_patients,
+        "duplicate_patient_ids_count": len(_LAST_DUPLICATE_IDS),
+        "total_hourly_observations": tot_obs,
+        "sepsis_positive_patients": sep_pts,
+        "non_sepsis_patients": non_pts,
+        "missing_value_pct": miss_pct,
+        "missing_value_cells": tot_miss_cells,
+        "invalid_patient_file_count": int(_LAST_INVALID_FILE_COUNT),
+        "training_patient_count": int(checks["train_patients"]),
+        "testing_patient_count": int(checks["test_patients"]),
+        "preprocessing_status": "Verified (0 NaNs / 0 Infs)" if prep_verified else "Update / Preprocessing Required",
+        "preprocessing_verified": prep_verified,
+        "split_70_30_status": (
+            f"Verified (70:30, Zero Patient Leakage: {checks['train_patients']:,}/{checks['test_patients']:,})"
+            if split_ok
+            else "Unverified / Missing"
+        ),
+        "split_70_30_verified": split_ok,
+        "leakage_free": checks["leakage_free"],
     }
 
 

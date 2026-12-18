@@ -41,10 +41,16 @@ def predict_for_patient(
         expected_features = verified["feature_names"]
 
         df_patient = load_patient_df(dataset_name, patient_id, include_metadata=True)
+        if any(str(c).endswith("_isna") for c in df_patient.columns):
+            raise ValueError(
+                f"Patient '{patient_id}' DataFrame already contains preprocessed '_isna' columns; "
+                "refusing double-preprocessing during inference."
+            )
         validate_dataset(df_patient)
         _diag_log(
-            f"Patient loaded: id={df_patient['PatientID'].iloc[0]}, "
-            f"dataset={dataset_name}, observations={len(df_patient)}"
+            f"Patient loaded (raw unscaled observations): id={df_patient['PatientID'].iloc[0]}, "
+            f"dataset={dataset_name}, observations={len(df_patient)}, "
+            f"raw_missing_cells={int(df_patient.iloc[:, 3:-1].isna().sum().sum()) if len(df_patient.columns) > 4 else 'n/a'}"
         )
 
         # Apply exact training-time preprocessing without fitting anything new
@@ -58,7 +64,13 @@ def predict_for_patient(
         if np.isnan(X_patient).any() or np.isinf(X_patient).any():
             raise ValueError("Preprocessed patient matrix contains unresolved NaN or infinite values.")
 
-        probs = model.predict_proba(X_patient)[:, 1]
+        proba_mat = model.predict_proba(X_patient)
+        classes = np.asarray(getattr(model, "classes_", [0, 1]))
+        pos_matches = np.where(classes == 1)[0]
+        if len(pos_matches) == 0:
+            raise ValueError(f"Trained classifier classes {classes.tolist()} do not contain positive class 1.")
+        pos_col = int(pos_matches[0])
+        probs = proba_mat[:, pos_col]
         if np.isnan(probs).any() or np.isinf(probs).any():
             raise ValueError("Model returned non-finite prediction probabilities.")
         preds = (probs >= float(threshold)).astype(int)

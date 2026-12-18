@@ -1,0 +1,31 @@
+# =================================
+# DATASET - KEEP CLINICAL DATA LOCAL
+# =================================
+
+dataset/raw/
+dataset/processed/
+dataset/sample/
+dataset/splits/
+dataset/training/
+dataset/testing/
+dataset/training_setA/
+dataset/training_setB/
+
+# All patient-level clinical files
+*.psv
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Models and generated files
+models/saved/
+*.joblib
+*.pkl
+results/
+logs/
+
+# Environment
+.envgit rm --cached -r dataset/reports/selected_patients/

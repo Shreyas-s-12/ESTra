@@ -1,8 +1,8 @@
 {
-  "executed_at": "2026-12-14 12:13:28",
-  "dataset_scope": "Training Set B",
+  "executed_at": "2026-12-18 21:14:41",
+  "dataset_scope": "Combined (A + B)",
   "max_patients": null,
-  "random_state": 39,
+  "random_state": 42,
   "split_ratios": {
     "train": 0.7,
     "test": 0.3
@@ -10,13 +10,13 @@
   "imputation_strategy": "patient_ffill_then_median",
   "scaling_strategy": "standard",
   "include_missing_indicators": true,
-  "total_patients": 20000,
-  "total_observations": 761995,
-  "total_predictor_cells": 30479800,
-  "initial_missing_cells": 21409356,
-  "initial_missing_pct": 70.2411,
-  "after_ffill_missing_cells": 12545794,
-  "after_ffill_missing_pct": 41.161,
+  "total_patients": 40336,
+  "total_observations": 1552210,
+  "total_predictor_cells": 62088400,
+  "initial_missing_cells": 43512155,
+  "initial_missing_pct": 70.081,
+  "after_ffill_missing_cells": 23140592,
+  "after_ffill_missing_pct": 37.2704,
   "feature_count": 80,
   "feature_names": [
     "HR",
@@ -102,46 +102,46 @@
   ],
   "split_summary": {
     "train": {
-      "patients": 14000,
-      "sepsis_patients": 799,
-      "non_sepsis_patients": 13201,
-      "observations": 530475,
-      "sepsis_obs": 7517,
-      "non_sepsis_obs": 522958
+      "patients": 28235,
+      "sepsis_patients": 2052,
+      "non_sepsis_patients": 26183,
+      "observations": 1087334,
+      "sepsis_obs": 19542,
+      "non_sepsis_obs": 1067792
     },
     "test": {
-      "patients": 6000,
-      "sepsis_patients": 343,
-      "non_sepsis_patients": 5657,
-      "observations": 231520,
-      "sepsis_obs": 3263,
-      "non_sepsis_obs": 228257
+      "patients": 12101,
+      "sepsis_patients": 880,
+      "non_sepsis_patients": 11221,
+      "observations": 464876,
+      "sepsis_obs": 8374,
+      "non_sepsis_obs": 456502
     },
     "by_source": {
       "Training Set A": {
         "original": {
-          "patients": 0,
-          "sepsis_patients": 0,
-          "non_sepsis_patients": 0,
-          "observations": 0,
-          "sepsis_obs": 0,
-          "non_sepsis_obs": 0
+          "patients": 20336,
+          "sepsis_patients": 1790,
+          "non_sepsis_patients": 18546,
+          "observations": 790215,
+          "sepsis_obs": 17136,
+          "non_sepsis_obs": 773079
         },
         "train": {
-          "patients": 0,
-          "sepsis_patients": 0,
-          "non_sepsis_patients": 0,
-          "observations": 0,
-          "sepsis_obs": 0,
-          "non_sepsis_obs": 0
+          "patients": 14235,
+          "sepsis_patients": 1253,
+          "non_sepsis_patients": 12982,
+          "observations": 552665,
+          "sepsis_obs": 11999,
+          "non_sepsis_obs": 540666
         },
         "test": {
-          "patients": 0,
-          "sepsis_patients": 0,
-          "non_sepsis_patients": 0,
-          "observations": 0,
-          "sepsis_obs": 0,
-          "non_sepsis_obs": 0
+          "patients": 6101,
+          "sepsis_patients": 537,
+          "non_sepsis_patients": 5564,
+          "observations": 237550,
+          "sepsis_obs": 5137,
+          "non_sepsis_obs": 232413
         }
       },
       "Training Set B": {
@@ -157,17 +157,17 @@
           "patients": 14000,
           "sepsis_patients": 799,
           "non_sepsis_patients": 13201,
-          "observations": 530475,
-          "sepsis_obs": 7517,
-          "non_sepsis_obs": 522958
+          "observations": 534669,
+          "sepsis_obs": 7543,
+          "non_sepsis_obs": 527126
         },
         "test": {
           "patients": 6000,
           "sepsis_patients": 343,
           "non_sepsis_patients": 5657,
-          "observations": 231520,
-          "sepsis_obs": 3263,
-          "non_sepsis_obs": 228257
+          "observations": 227326,
+          "sepsis_obs": 3237,
+          "non_sepsis_obs": 224089
         }
       }
     }
@@ -180,13 +180,13 @@
     "non_monotonic_patients": 0
   },
   "verification": {
-    "written_files": 20000,
-    "written_rows": 761995,
+    "written_files": 40336,
+    "written_rows": 1552210,
     "post_nan_count": 0,
     "post_missing_pct": 0.0,
     "post_inf_count": 0,
     "post_target_nan": 0,
     "passed": true
   },
-  "elapsed_seconds": 278.97
+  "elapsed_seconds": 471.62
 }

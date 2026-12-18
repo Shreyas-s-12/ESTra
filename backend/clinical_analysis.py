@@ -9,7 +9,12 @@ from typing import Any, Dict, List
 import numpy as np
 import pandas as pd
 
-from backend.data_loader import load_patient_df, load_patients_batch
+from backend.data_loader import (
+    find_patient_across_splits,
+    format_dataset_diagnostic_error,
+    load_patient_df,
+    load_patients_batch,
+)
 from backend.dataset_manager import get_patient_index
 from backend.utils import get_logger
 from config import (
@@ -27,16 +32,22 @@ _SAMPLE_COHORT_LOCK = threading.Lock()
 
 @lru_cache(maxsize=1)
 def _load_sample_cohort_cached(max_per_class: int) -> pd.DataFrame:
-    idx_df = get_patient_index()
-    sep_df = idx_df[idx_df["sepsis_positive"] == 1]
-    non_df = idx_df[idx_df["sepsis_positive"] == 0]
+    try:
+        idx_df = get_patient_index()
+        sep_df = idx_df[idx_df["sepsis_positive"] == 1]
+        non_df = idx_df[idx_df["sepsis_positive"] == 0]
 
-    sep_sample = sep_df.sample(n=min(max_per_class, len(sep_df)), random_state=42)
-    non_sample = non_df.sample(n=min(max_per_class, len(non_df)), random_state=42)
-    combined = pd.concat([sep_sample, non_sample], ignore_index=True)
+        sep_sample = sep_df.sample(n=min(max_per_class, len(sep_df)), random_state=42)
+        non_sample = non_df.sample(n=min(max_per_class, len(non_df)), random_state=42)
+        combined = pd.concat([sep_sample, non_sample], ignore_index=True)
 
-    pairs = list(zip(combined["dataset"], combined["patient_id"]))
-    return load_patients_batch(pairs)
+        pairs = list(zip(combined["dataset"], combined["patient_id"]))
+        return load_patients_batch(pairs)
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        if "Dataset Discovery & Loading Diagnostic Report" not in msg:
+            msg = format_dataset_diagnostic_error(file_errors=[msg])
+        raise RuntimeError(msg) from exc
 
 
 def load_sample_cohort_for_visuals(max_per_class: int = 800) -> pd.DataFrame:
@@ -189,6 +200,10 @@ def get_correlation_matrix(variables: List[str] | None = None) -> pd.DataFrame:
 def get_patient_variable_trend(
     dataset_name: str, patient_id: str, variable: str
 ) -> pd.DataFrame:
-    """Return hourly trend of a variable alongside SepsisLabel for one patient."""
-    df = load_patient_df(dataset_name, patient_id, include_metadata=True)
+    """Return hourly trend of a variable alongside SepsisLabel for one patient (with cross-split lookup fallback)."""
+    try:
+        df = load_patient_df(dataset_name, patient_id, include_metadata=True)
+    except FileNotFoundError:
+        actual_ds, _, _ = find_patient_across_splits(patient_id)
+        df = load_patient_df(actual_ds, patient_id, include_metadata=True)
     return df[["PatientID", "Hour", "ICULOS", variable, TARGET_COLUMN]].copy()

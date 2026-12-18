@@ -1,0 +1,97 @@
+{
+  "created_at": "2026-12-18 21:07:36",
+  "dataset_scope": "Combined (A + B)",
+  "random_state": 42,
+  "split_ratios": {
+    "train": 0.7,
+    "test": 0.3
+  },
+  "stratification": {
+    "Training Set A": "stratified_by_patient_sepsis_status",
+    "Training Set B": "stratified_by_patient_sepsis_status"
+  },
+  "invariants": {
+    "zero_patient_overlap": true,
+    "every_patient_assigned_once": true,
+    "total_patients_preserved": 40336
+  },
+  "exported_csv_counts": {
+    "train_A": 14235,
+    "test_A": 6101,
+    "train_B": 14000,
+    "test_B": 6000,
+    "total_copied": 40336
+  },
+  "summary": {
+    "train": {
+      "patients": 28235,
+      "sepsis_patients": 2052,
+      "non_sepsis_patients": 26183,
+      "observations": 1087334,
+      "sepsis_obs": 19542,
+      "non_sepsis_obs": 1067792
+    },
+    "test": {
+      "patients": 12101,
+      "sepsis_patients": 880,
+      "non_sepsis_patients": 11221,
+      "observations": 464876,
+      "sepsis_obs": 8374,
+      "non_sepsis_obs": 456502
+    },
+    "by_source": {
+      "Training Set A": {
+        "original": {
+          "patients": 20336,
+          "sepsis_patients": 1790,
+          "non_sepsis_patients": 18546,
+          "observations": 790215,
+          "sepsis_obs": 17136,
+          "non_sepsis_obs": 773079
+        },
+        "train": {
+          "patients": 14235,
+          "sepsis_patients": 1253,
+          "non_sepsis_patients": 12982,
+          "observations": 552665,
+          "sepsis_obs": 11999,
+          "non_sepsis_obs": 540666
+        },
+        "test": {
+          "patients": 6101,
+          "sepsis_patients": 537,
+          "non_sepsis_patients": 5564,
+          "observations": 237550,
+          "sepsis_obs": 5137,
+          "non_sepsis_obs": 232413
+        }
+      },
+      "Training Set B": {
+        "original": {
+          "patients": 20000,
+          "sepsis_patients": 1142,
+          "non_sepsis_patients": 18858,
+          "observations": 761995,
+          "sepsis_obs": 10780,
+          "non_sepsis_obs": 751215
+        },
+        "train": {
+          "patients": 14000,
+          "sepsis_patients": 799,
+          "non_sepsis_patients": 13201,
+          "observations": 534669,
+          "sepsis_obs": 7543,
+          "non_sepsis_obs": 527126
+        },
+        "test": {
+          "patients": 6000,
+          "sepsis_patients": 343,
+          "non_sepsis_patients": 5657,
+          "observations": 227326,
+          "sepsis_obs": 3237,
+          "non_sepsis_obs": 224089
+        }
+      }
+    }
+  }
+}

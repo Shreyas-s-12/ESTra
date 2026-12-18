@@ -56,15 +56,32 @@ SPLIT_CANDIDATES: Dict[str, List[str]] = {
 }
 
 
+def _norm_split_token(name: str) -> str:
+    return name.lower().replace(" ", "").replace("_", "").replace("-", "")
+
+
 def discover_split_dir(base_dir: Path, split_label: str) -> Path | None:
-    """Return the first existing split directory under `base_dir`, or None."""
+    """Return the first existing split directory under `base_dir` (direct or nested), or None."""
     if not base_dir.is_dir():
         return None
     for candidate in SPLIT_CANDIDATES.get(split_label, []):
         path = base_dir / candidate
         if path.is_dir():
             return path
+    # Recursive fallback for nested layouts (e.g. dataset/raw/physionet/training_setA)
+    targets = {_norm_split_token(c) for c in SPLIT_CANDIDATES.get(split_label, [])}
+    for sub in sorted(p for p in base_dir.rglob("*") if p.is_dir()):
+        if _norm_split_token(sub.name) in targets:
+            return sub
     return None
+
+
+def get_split_tree_dirs() -> Dict[str, Path | None]:
+    """Auto-discover Training Set A/B split directories inside dataset/splits/."""
+    return {
+        label: discover_split_dir(SPLITS_DIR, label)
+        for label in SPLIT_CANDIDATES
+    }
 
 
 def get_processed_split_dirs() -> Dict[str, Path | None]:
