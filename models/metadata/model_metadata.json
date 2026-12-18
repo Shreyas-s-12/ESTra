@@ -3,8 +3,8 @@
   "algorithm": "XGBClassifier (hist)",
   "model_type": "XGBClassifier",
   "model_version": "1.0.0",
-  "trained_at": "2026-12-14 17:50:54",
-  "training_duration_sec": 5.97,
+  "trained_at": "2026-12-18 06:45:50",
+  "training_duration_sec": 7.29,
   "stopped_by_user": false,
   "dataset_scope": "Combined (A + B)",
   "dataset_sources": [

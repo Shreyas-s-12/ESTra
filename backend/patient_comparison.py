@@ -334,5 +334,68 @@ def compare_patients(
         },
         "most_similar_variables": most_similar,
         "most_different_variables": most_different,
-        "findings": findings,
+        "findings": _append_extended_comparison_findings(
+            findings, res1, res2, df1, df2, curve1, curve2, win1, win2, shap1, shap2
+        ),
     }
+
+
+def _append_extended_comparison_findings(
+    findings: List[str],
+    res1: Dict[str, Any],
+    res2: Dict[str, Any],
+    df1: pd.DataFrame,
+    df2: pd.DataFrame,
+    curve1: Dict[str, Any],
+    curve2: Dict[str, Any],
+    win1: Dict[str, Any],
+    win2: Dict[str, Any],
+    shap1: Optional[Dict[str, Any]],
+    shap2: Optional[Dict[str, Any]],
+) -> List[str]:
+    """Add missingness pattern, last-12h trajectory, and SHAP similarity comparisons (Section 10)."""
+    out = list(findings)
+    p1_id, p2_id = res1["patient_id"], res2["patient_id"]
+
+    # Which patient's probability increased more over the stay
+    d1, d2 = curve1.get("probability_delta", 0.0), curve2.get("probability_delta", 0.0)
+    more_inc_pid = p1_id if d1 >= d2 else p2_id
+    out.append(
+        f"Net Probability Trajectory Change: {more_inc_pid} had the larger start-to-end increase "
+        f"({p1_id}: {d1:+.4f} vs {p2_id}: {d2:+.4f})."
+    )
+
+    # Missingness pattern comparison across core vitals & labs
+    core_check = ["HR", "MAP", "SBP", "DBP", "O2Sat", "Resp", "Temp", "Lactate", "WBC", "Creatinine", "Bilirubin_total"]
+    m1_list, m2_list = [], []
+    for c in core_check:
+        if c in df1.columns and df1[c].isna().all():
+            m1_list.append(c)
+        if c in df2.columns and df2[c].isna().all():
+            m2_list.append(c)
+    p1_miss_pct = round(100.0 * float(df1[[c for c in core_check if c in df1.columns]].isna().mean().mean()), 1)
+    p2_miss_pct = round(100.0 * float(df2[[c for c in core_check if c in df2.columns]].isna().mean().mean()), 1)
+    out.append(
+        f"Missingness Comparison (11 Core Vars): {p1_id} avg missing={p1_miss_pct}% (unmeasured: {', '.join(m1_list) or 'none'}) | "
+        f"{p2_id} avg missing={p2_miss_pct}% (unmeasured: {', '.join(m2_list) or 'none'})."
+    )
+
+    # Last 12 observed hours comparison
+    out.append(
+        f"Last 12 Observed Hours: {p1_id} probability went {win1['prob_start']:.3f}->{win1['prob_end']:.3f} ({win1['prob_delta']:+.3f}); "
+        f"{p2_id} went {win2['prob_start']:.3f}->{win2['prob_end']:.3f} ({win2['prob_delta']:+.3f})."
+    )
+
+    # Top SHAP feature similarity vs difference
+    if shap1 and shap2 and not shap1["ranking_df"].empty and not shap2["ranking_df"].empty:
+        s1_map = dict(zip(shap1["ranking_df"]["feature"], shap1["ranking_df"]["mean_abs_shap"]))
+        s2_map = dict(zip(shap2["ranking_df"]["feature"], shap2["ranking_df"]["mean_abs_shap"]))
+        top1_set = set(list(shap1["ranking_df"]["feature"].head(8)))
+        top2_set = set(list(shap2["ranking_df"]["feature"].head(8)))
+        shared_sh = sorted(top1_set & top2_set, key=lambda f: -(s1_map.get(f, 0) + s2_map.get(f, 0)))
+        diff_sh = sorted(top1_set ^ top2_set, key=lambda f: -abs(s1_map.get(f, 0) - s2_map.get(f, 0)))
+        out.append(
+            f"SHAP Attribution Overlap: Shared top drivers = {', '.join(shared_sh[:4]) or 'none'} | "
+            f"Most divergent top drivers = {', '.join(diff_sh[:4]) or 'none'}."
+        )
+    return out

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -19,6 +19,8 @@ class PandasTableModel(QAbstractTableModel):
     # Subtle light-theme cell highlights
     MISSING_BG = QBrush(QColor("#FEF3C7"))  # soft warm amber
     MISSING_FG = QBrush(QColor("#B45309"))
+    IMPUTED_BG = QBrush(QColor("#EDE9FE"))  # soft violet for model-imputed cells
+    IMPUTED_FG = QBrush(QColor("#5B21B6"))
     SEPSIS_BG = QBrush(QColor("#FEE2E2"))   # soft rose highlight
     NUM_FG = QBrush(QColor("#1E293B"))
 
@@ -33,7 +35,15 @@ class PandasTableModel(QAbstractTableModel):
         self._df = df.copy() if df is not None else pd.DataFrame()
         self.highlight_missing = highlight_missing
         self.highlight_sepsis = highlight_sepsis
+        self._imputed_lookup: Optional[Dict[Tuple[int, str], bool]] = None
+        self._hour_col_idx = self._find_hour_col()
         self._sepsis_col_idx = self._find_sepsis_col()
+
+    def _find_hour_col(self) -> Optional[int]:
+        for name in ("Hour", "ICU Hour"):
+            if name in self._df.columns:
+                return list(self._df.columns).index(name)
+        return None
 
     def _find_sepsis_col(self) -> Optional[int]:
         for name in (TARGET_COLUMN, "sepsis_positive", "ActualSepsisLabel", "PredictedClass"):
@@ -45,8 +55,30 @@ class PandasTableModel(QAbstractTableModel):
         """Replace backing DataFrame safely."""
         self.beginResetModel()
         self._df = df.copy()
+        self._hour_col_idx = self._find_hour_col()
         self._sepsis_col_idx = self._find_sepsis_col()
         self.endResetModel()
+
+    def set_imputed_lookup(self, lookup: Optional[Dict[Tuple[int, str], bool]]) -> None:
+        """Highlight originally-missing cells that were imputed for model inference."""
+        self._imputed_lookup = lookup
+        if not self._df.empty:
+            top_left = self.index(0, 0)
+            bot_right = self.index(self.rowCount() - 1, self.columnCount() - 1)
+            self.dataChanged.emit(
+                top_left,
+                bot_right,
+                [Qt.ItemDataRole.BackgroundRole, Qt.ItemDataRole.ForegroundRole, Qt.ItemDataRole.ToolTipRole],
+            )
+
+    def _is_cell_imputed(self, row: int, col: int) -> bool:
+        if not self._imputed_lookup or self._hour_col_idx is None:
+            return False
+        hr_val = self._df.iat[row, self._hour_col_idx]
+        if pd.isna(hr_val):
+            return False
+        col_name = str(self._df.columns[col])
+        return bool(self._imputed_lookup.get((int(hr_val), col_name), False))
 
     def set_highlight_missing(self, enabled: bool) -> None:
         self.highlight_missing = enabled
@@ -109,6 +141,8 @@ class PandasTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.BackgroundRole:
             if is_na and self.highlight_missing:
                 return self.MISSING_BG
+            if self._is_cell_imputed(row, col):
+                return self.IMPUTED_BG
             if self.highlight_sepsis and self._sepsis_col_idx is not None:
                 sep_val = self._df.iat[row, self._sepsis_col_idx]
                 if not pd.isna(sep_val) and float(sep_val) == 1.0:
@@ -118,7 +152,16 @@ class PandasTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ForegroundRole:
             if is_na and self.highlight_missing:
                 return self.MISSING_FG
+            if self._is_cell_imputed(row, col):
+                return self.IMPUTED_FG
             return self.NUM_FG
+
+        if role == Qt.ItemDataRole.ToolTipRole and self._imputed_lookup is not None:
+            if self._is_cell_imputed(row, col):
+                return "Imputed value (originally missing at this hour; patient forward-fill or training median applied)"
+            col_name = str(self._df.columns[col])
+            if self._hour_col_idx is not None and col_name not in ("PatientID", "Hour", TARGET_COLUMN):
+                return "Originally observed measurement"
 
         return None
 

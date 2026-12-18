@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Optional, Tuple
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -104,6 +104,34 @@ class PlainExplanationPanel(_BaseExplanationCard):
         b2, self._happened_lbl = self._make_section("What happened?", "#EFF6FF", "#BFDBFE", "#1D4ED8")
         b3, self._why_lbl = self._make_section(why_title, "#FFFBEB", "#FDE68A", "#B45309")
 
+        # Optional 4-metric strip at the top of "What happened?" (Starting, Lowest, Highest, Final)
+        self._metrics_host = QWidget()
+        self._metrics_host.setStyleSheet("background: transparent; border: none;")
+        m_grid = QGridLayout(self._metrics_host)
+        m_grid.setContentsMargins(0, 2, 0, 4)
+        m_grid.setSpacing(6)
+        self._metric_boxes: List[Tuple[QLabel, QLabel]] = []
+        for idx in range(4):
+            tile = QFrame()
+            tile.setStyleSheet(
+                "QFrame { background: #FFFFFF; border: 1px solid #93C5FD; border-radius: 6px; }"
+            )
+            tl = QVBoxLayout(tile)
+            tl.setContentsMargins(8, 5, 8, 5)
+            tl.setSpacing(1)
+            k_lbl = QLabel("--")
+            k_lbl.setStyleSheet("border: none; background: transparent; color: #475569; font-size: 10px; font-weight: 600;")
+            v_lbl = QLabel("--")
+            v_lbl.setStyleSheet("border: none; background: transparent; color: #0F172A; font-size: 12px; font-weight: 700;")
+            tl.addWidget(k_lbl)
+            tl.addWidget(v_lbl)
+            m_grid.addWidget(tile, 0, idx)
+            self._metric_boxes.append((k_lbl, v_lbl))
+        self._metrics_host.setVisible(False)
+        b2_layout = b2.layout()
+        if b2_layout is not None:
+            b2_layout.insertWidget(1, self._metrics_host)
+
         self._grid.addWidget(b1, 0, 0)
         self._grid.addWidget(b2, 0, 1)
         self._grid.addWidget(b3, 0, 2)
@@ -117,7 +145,15 @@ class PlainExplanationPanel(_BaseExplanationCard):
         what_happened: str,
         why_matters: str,
         advanced_details: str = "",
+        happened_metrics: Optional[List[Tuple[str, str]]] = None,
     ) -> None:
+        if happened_metrics and len(happened_metrics) >= 4:
+            for (k_lbl, v_lbl), (m_title, m_val) in zip(self._metric_boxes, happened_metrics[:4]):
+                k_lbl.setText(m_title)
+                v_lbl.setText(m_val)
+            self._metrics_host.setVisible(True)
+        else:
+            self._metrics_host.setVisible(False)
         self._looking_lbl.setText(what_looking or "—")
         self._happened_lbl.setText(what_happened or "—")
         self._why_lbl.setText(why_matters or "—")

@@ -569,89 +569,138 @@ def explain_probability_graph(
     pred_res: Dict[str, Any],
     curve_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Generate plain-English graph explanation (axes, lines, changes, significance) for Tab 1."""
+    """Generate 0-100% probability graph explanation with 4 key milestones and chronological narrative."""
     c = curve_info if curve_info is not None else explain_probability_curve(pred_res)
+    pred_df: pd.DataFrame = pred_res["predictions_df"].sort_values("Hour").reset_index(drop=True)
+    hours = pred_df["Hour"].to_numpy(dtype=int)
+    probs = pred_df["PredictedProbability"].to_numpy(dtype=float)
+
     pid = c["patient_id"]
-    n_obs = c["total_observations"]
-    h0, h1 = c["first_hour"], c["last_hour"]
-    init_p, latest_p = c["initial_probability"], c["latest_probability"]
-    max_p, max_hr = c["max_probability"], c["max_probability_hour"]
-    min_p, min_hr = c["min_probability"], c["min_probability_hour"]
-    thresh = c["threshold"]
-    cross_hr = c["first_threshold_crossing"]
+    n_obs = len(hours)
+    h0, h1 = int(hours[0]), int(hours[-1])
+    init_p, latest_p = float(probs[0]), float(probs[-1])
+    min_idx, max_idx = int(np.argmin(probs)), int(np.argmax(probs))
+    min_p, min_hr = float(probs[min_idx]), int(hours[min_idx])
+    max_p, max_hr = float(probs[max_idx]), int(hours[max_idx])
+    thresh = float(pred_res["threshold"])
+    thresh_pct = int(round(thresh * 100))
 
     what_looking = (
-        f"This graph tracks the computer model's hourly sepsis risk score for Patient {pid} over their ICU stay. "
-        f"The bottom (horizontal) axis shows ICU hours from Hour {h0} to Hour {h1}. "
-        f"The left (vertical) axis shows the model's risk estimate from 0.0 (very low, 0%) up to 1.0 (very high, 100%). "
-        f"The solid blue line connects the risk estimate at every hour, blue dots mark hours below the alert line, "
-        f"red dots mark hours at or above the orange dashed alert line ({thresh:.2f}, or {int(round(thresh * 100))}%), "
-        f"and any light red shaded background marks hours where the dataset's past clinical label (SepsisLabel) was positive."
+        f"This graph tracks the computer model's hourly sepsis risk estimate for Patient {pid} as a percentage from 0% to 100%. "
+        f"The horizontal axis shows ICU Hour ({h0} to {h1}), starting at Hour {h0}. "
+        f"The vertical axis shows predicted probability (0%, 20%, 40%, 60%, 80%, 100%). "
+        f"The blue line connects each hour's predicted risk, blue dots are below Prediction Threshold ({thresh_pct}%), "
+        f"red dots are at or above Prediction Threshold ({thresh_pct}%), the orange dashed line marks the {thresh_pct}% threshold "
+        f"(never the patient's prediction itself), and any light red shading marks retrospective Actual SepsisLabel=1 hours from the dataset."
     )
 
-    dir_word = {
-        "Increasing": "rose overall",
-        "Decreasing": "went down overall",
-        "Relatively Stable": "stayed relatively steady overall",
-    }.get(c["trend_direction"], "changed over time")
-
-    happened_parts = [
-        f"Patient {pid} was tracked across {n_obs} hours (Hour {h0} to Hour {h1}).",
-        f"The blue risk line started at {init_p * 100:.1f}% (Hour {h0}), {dir_word}, and finished at {latest_p * 100:.1f}% (Hour {h1}).",
-        f"The lowest estimate was {min_p * 100:.1f}% at Hour {min_hr}, and the highest peak reached {max_p * 100:.1f}% at Hour {max_hr}.",
+    # Four separate structured values required for What Happened panel
+    happened_metrics: List[Tuple[str, str]] = [
+        ("Starting Probability", f"{init_p * 100:.1f}% (Hour {h0})"),
+        ("Lowest Probability", f"{min_p * 100:.1f}% (Hour {min_hr})"),
+        ("Highest Probability", f"{max_p * 100:.1f}% (Hour {max_hr})"),
+        ("Final Probability", f"{latest_p * 100:.1f}% (Hour {h1})"),
     ]
-    if abs(c["max_increase_delta"]) >= 0.08 or abs(c["max_decrease_delta"]) >= 0.08:
-        if abs(c["max_increase_delta"]) >= abs(c["max_decrease_delta"]):
-            happened_parts.append(
-                f"The most noticeable upward jump happened at Hour {c['max_increase_hour']} (+{c['max_increase_delta'] * 100:.1f} percentage points in one hour)."
-            )
-        else:
-            happened_parts.append(
-                f"The sharpest drop happened at Hour {c['max_decrease_hour']} ({c['max_decrease_delta'] * 100:.1f} percentage points in one hour)."
-            )
 
-    if cross_hr is not None:
-        happened_parts.append(
-            f"The score first crossed above the {int(round(thresh * 100))}% alert line at Hour {cross_hr} "
-            f"({c['predicted_positive_hours']} out of {n_obs} hours were above the line)."
-        )
-    else:
-        happened_parts.append(
-            f"The score never crossed the {int(round(thresh * 100))}% alert line during any of the {n_obs} hours."
-        )
+    # Chronological timeline of threshold crossings and major probability shifts
+    events: List[Tuple[int, str]] = []
+    start_state = f"at or above the {thresh_pct}% threshold" if init_p >= thresh else f"below the {thresh_pct}% threshold"
+    events.append((h0, f"Hour {h0}: Started at {init_p * 100:.1f}% ({start_state})."))
+
+    if n_obs > 1:
+        cross_above_hrs: List[int] = []
+        cross_below_hrs: List[int] = []
+        diffs = np.diff(probs)
+        sig_shifts: List[Tuple[int, float, float, float]] = []
+
+        for idx in range(1, n_obs):
+            p_prev, p_cur = float(probs[idx - 1]), float(probs[idx])
+            hr_cur = int(hours[idx])
+            if p_prev < thresh <= p_cur:
+                cross_above_hrs.append(hr_cur)
+            elif p_prev >= thresh > p_cur:
+                cross_below_hrs.append(hr_cur)
+            delta = p_cur - p_prev
+            if abs(delta) >= 0.15:
+                sig_shifts.append((hr_cur, p_prev, p_cur, delta))
+
+        # Keep up to the 3 largest significant swings + first crossings above/below in chronological order
+        milestone_items: List[Tuple[int, str]] = []
+        if cross_above_hrs:
+            first_up = cross_above_hrs[0]
+            p_at = float(probs[np.where(hours == first_up)[0][0]]) * 100.0
+            extra_up = f" (and re-crossed above {thresh_pct}% {len(cross_above_hrs) - 1} more time(s), last at Hour {cross_above_hrs[-1]})" if len(cross_above_hrs) > 1 else ""
+            milestone_items.append((first_up, f"Hour {first_up}: Crossed ABOVE the {thresh_pct}% prediction threshold to {p_at:.1f}%{extra_up}."))
+        if cross_below_hrs:
+            first_dn = cross_below_hrs[0]
+            p_at = float(probs[np.where(hours == first_dn)[0][0]]) * 100.0
+            extra_dn = f" (later crossed below {thresh_pct}% again, last at Hour {cross_below_hrs[-1]})" if len(cross_below_hrs) > 1 else ""
+            milestone_items.append((first_dn, f"Hour {first_dn}: Dropped BELOW the {thresh_pct}% prediction threshold to {p_at:.1f}%{extra_dn}."))
+
+        # Add top up to 3 largest single-hour shifts not already at the exact same hour
+        used_hrs = {m[0] for m in milestone_items} | {h0, min_hr, max_hr, h1}
+        sig_shifts.sort(key=lambda x: abs(x[3]), reverse=True)
+        added_shifts = 0
+        for hr_s, p0_s, p1_s, d_s in sig_shifts:
+            if added_shifts >= 3:
+                break
+            if hr_s in used_hrs:
+                continue
+            verb = "jumped" if d_s > 0 else "dropped"
+            milestone_items.append((hr_s, f"Hour {hr_s}: Risk {verb} sharply from {p0_s * 100:.1f}% to {p1_s * 100:.1f}% ({d_s * 100:+.1f} percentage points)."))
+            used_hrs.add(hr_s)
+            added_shifts += 1
+
+        if min_hr not in (h0, h1) and min_hr not in {m[0] for m in milestone_items}:
+            milestone_items.append((min_hr, f"Hour {min_hr}: Reached stay lowest predicted risk of {min_p * 100:.1f}%."))
+        if max_hr not in (h0, h1) and max_hr not in {m[0] for m in milestone_items}:
+            milestone_items.append((max_hr, f"Hour {max_hr}: Reached stay highest predicted risk of {max_p * 100:.1f}%."))
+
+        milestone_items.sort(key=lambda x: x[0])
+        events.extend(milestone_items)
+
+        if not cross_above_hrs and not cross_below_hrs:
+            stay_msg = (
+                f"Across all {n_obs} hours, the predicted risk stayed {'above' if init_p >= thresh else 'below'} the {thresh_pct}% threshold without crossing it."
+            )
+            events.append((h1, f"Hour {h1}: Ended at {latest_p * 100:.1f}%. {stay_msg}"))
+        else:
+            events.append((h1, f"Hour {h1}: Final predicted risk in this record was {latest_p * 100:.1f}% ({c['predicted_positive_hours']}/{n_obs} hours >= {thresh_pct}%)."))
 
     if c["is_sepsis_patient"]:
-        happened_parts.append(
-            f"In the hospital's recorded dataset labels, a positive SepsisLabel starts at Hour {c['first_sepsis_hour']} "
-            f"({c['pos_label_hours']} positive hours, {c['neg_label_hours']} negative hours)."
+        label_note = (
+            f"Retrospective Dataset Label (separate from model prediction): Actual SepsisLabel became positive (1) at Hour {c['first_sepsis_hour']} "
+            f"({c['pos_label_hours']} positive hrs, {c['neg_label_hours']} negative hrs)."
         )
     else:
-        happened_parts.append(
-            f"In the hospital's recorded dataset labels, this patient had 0 positive SepsisLabel hours across all {n_obs} hours."
+        label_note = (
+            f"Retrospective Dataset Label (separate from model prediction): Non-sepsis record (0 positive SepsisLabel hours across all {n_obs} observations)."
         )
 
+    chronological_text = "\n".join(f"• {txt}" for _, txt in events) + f"\n\n{label_note}"
+
     why_parts = [
-        "When the blue line goes up, the model is seeing patterns in the patient's vitals or labs that look more like sepsis cases it learned from.",
-        "When the line goes down, the measurements look less like those patterns. Sudden jumps happen when new abnormal vitals or lab results arrive at that hour.",
+        "When the blue curve rises above the 50% threshold, the model detects vital or lab patterns closer to sepsis cases seen during training; when it drops below, those patterns are weaker.",
+        "Always separate model risk percentages from the 50% threshold line and from actual sepsis labels.",
     ]
+    cross_hr = c["first_threshold_crossing"]
     if c["is_sepsis_patient"] and cross_hr is None:
         why_parts.append(
-            "Important caution: even though the dataset recorded sepsis labels for this patient, the model's score stayed below the alert line (a missed alert / false-negative pattern). "
-            "Doctors never rely on an algorithm alone."
+            "Caution: Actual SepsisLabel=1 is present in this patient's dataset record, yet the model stayed below 50% (missed alert / false-negative pattern)."
         )
     elif (not c["is_sepsis_patient"]) and cross_hr is not None:
         why_parts.append(
-            "Important caution: even though the model crossed the alert line here, the patient's actual dataset record did not have sepsis labels (a false-alarm pattern). "
-            "A high score is a signal to look closer at the patient's chart, not a confirmed medical diagnosis."
+            "Caution: Predicted risk crossed above 50%, even though actual SepsisLabel remained 0 (false-alarm pattern). High risk scores do not confirm sepsis."
         )
     else:
         why_parts.append(
-            "This score is a research warning signal only — it is not a medical diagnosis, and a higher number does not automatically measure how sick a patient is."
+            "This prediction score is a research decision-support indicator only — not a medical diagnosis or measure of illness severity."
         )
 
     return {
         "what_am_i_looking_at": what_looking,
-        "what_happened": " ".join(happened_parts),
+        "what_happened_metrics": happened_metrics,
+        "what_happened": chronological_text,
         "why_does_it_matter": " ".join(why_parts),
         "advanced_details": c["narrative"] + "\n" + c["legend_guide"],
     }

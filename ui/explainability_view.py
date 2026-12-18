@@ -264,6 +264,15 @@ class ExplainabilityViewWidget(QWidget):
             self._population_shap = population_shap
         self._refresh_all_views()
 
+    def select_hour(self, hour: int) -> None:
+        """Sync Explainability tab inspection to the selected ICU hour."""
+        for idx in range(self.hour_combo.count()):
+            val = self.hour_combo.itemData(idx)
+            if val is not None and int(float(val)) == int(hour):
+                if self.hour_combo.currentIndex() != idx:
+                    self.hour_combo.setCurrentIndex(idx)
+                break
+
     def _selected_hour(self) -> Optional[float]:
         val = self.hour_combo.currentData()
         return float(val) if val is not None else None
@@ -574,6 +583,7 @@ class OrganSystemWidget(QWidget):
         self._pred_res: Optional[Dict[str, Any]] = None
         self._organ_p1: Optional[Dict[str, Any]] = None
         self._organ_p2: Optional[Dict[str, Any]] = None
+        self._organ_hour_comp: Dict[str, str] = {}
         self._p1_id: str = "Patient 1"
         self._p2_id: str = "Patient 2"
         self._system_cards: Dict[str, Dict[str, QLabel]] = {}
@@ -709,8 +719,15 @@ class OrganSystemWidget(QWidget):
         self._pred_res = pred_res
         self._organ_p1 = analyze_organ_systems(pred_res, patient_shap=patient_shap)
         self._organ_p2 = None
+        self._organ_hour_comp = {}
         self._render()
         return self._organ_p1
+
+    def set_organ_hour_comparison(self, hour_comp: Dict[str, str]) -> None:
+        """Display selected-hour vs previous-hour comparison inside each physiological system card."""
+        self._organ_hour_comp = hour_comp or {}
+        if self._organ_p1 is not None:
+            self._render()
 
     def set_comparison_result(self, cmp_res: Dict[str, Any]) -> None:
         if not cmp_res:
@@ -764,6 +781,8 @@ class OrganSystemWidget(QWidget):
 
             widgets["status"].setText(str(pg.get("plain_status") or info.get("status_summary", "Not measured in this stay.")))
             meas_txt = f"What it measures: {pg.get('represents', '')}\nWhat happened: {pg.get('what_changed', info.get('measurements_summary', ''))}"
+            if sys_name in self._organ_hour_comp:
+                meas_txt += f"\nSelected Hour Change: {self._organ_hour_comp[sys_name]}"
             if sys_name in sys2:
                 meas_txt += f"\nCompare P2 ({self._p2_id}): {sys2[sys_name].get('measurements_summary', 'No measurements')}"
             widgets["meas"].setText(meas_txt.strip())

@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from backend.clinical_trends import PRIORITY_TREND_VARIABLES, compute_variable_trends
+from backend.hourly_explainability import analyze_last_12_hours_explainability
 from backend.plain_language_explainer import explain_12hour_plain, explain_clinical_trends_panel
 from backend.time_window_analysis import analyze_12hour_window, analyze_deterioration_and_risk
 from config import CLINICAL_COLUMNS, THEME_COLORS
@@ -37,6 +38,7 @@ class ClinicalTrendsWidget(QWidget):
         super().__init__(parent)
         self._pred_res: Optional[Dict[str, Any]] = None
         self._trends: Dict[str, Any] = {}
+        self._selected_hour: Optional[int] = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -70,12 +72,15 @@ class ClinicalTrendsWidget(QWidget):
             cb.currentTextChanged.connect(self._render)
             cl.addWidget(cb)
 
-        self.preset_labs_btn = QPushButton("Preset: Labs (Lactate, WBC, Creatinine)")
+        self.preset_labs_btn = QPushButton("Preset: Labs (Lactate, WBC, Creatinine, Bili)")
         self.preset_labs_btn.clicked.connect(self._apply_lab_preset)
+        self.preset_bp_btn = QPushButton("Preset: Blood Pressure (MAP, SBP, DBP)")
+        self.preset_bp_btn.clicked.connect(self._apply_bp_preset)
         self.preset_vitals_btn = QPushButton("Preset: Core Vitals")
         self.preset_vitals_btn.clicked.connect(self._apply_vital_preset)
         cl.addStretch()
         cl.addWidget(self.preset_vitals_btn)
+        cl.addWidget(self.preset_bp_btn)
         cl.addWidget(self.preset_labs_btn)
         root.addWidget(ctrl)
 
@@ -111,14 +116,28 @@ class ClinicalTrendsWidget(QWidget):
         self._render()
 
     def _apply_lab_preset(self) -> None:
-        for cb, v in ((self.v1_combo, "Lactate"), (self.v2_combo, "WBC"), (self.v3_combo, "Creatinine"), (self.v4_combo, "Temp")):
+        for cb, v in ((self.v1_combo, "Lactate"), (self.v2_combo, "WBC"), (self.v3_combo, "Creatinine"), (self.v4_combo, "Bilirubin_total")):
             cb.blockSignals(True)
             cb.setCurrentText(v)
             cb.blockSignals(False)
         self._render()
 
-    def update_patient(self, pred_res: Dict[str, Any]) -> Dict[str, Any]:
+    def _apply_bp_preset(self) -> None:
+        for cb, v in ((self.v1_combo, "MAP"), (self.v2_combo, "SBP"), (self.v3_combo, "DBP"), (self.v4_combo, "HR")):
+            cb.blockSignals(True)
+            cb.setCurrentText(v)
+            cb.blockSignals(False)
+        self._render()
+
+    def set_selected_hour(self, hour: Optional[int]) -> None:
+        """Highlight the selected ICU hour across all trend charts."""
+        self._selected_hour = int(hour) if hour is not None else None
+        if self._pred_res is not None:
+            self._render()
+
+    def update_patient(self, pred_res: Dict[str, Any], selected_hour: Optional[int] = None) -> Dict[str, Any]:
         self._pred_res = pred_res
+        self._selected_hour = int(selected_hour) if selected_hour is not None else self._selected_hour
         self._trends = compute_variable_trends(pred_res["patient_df"], PRIORITY_TREND_VARIABLES + [c for c in CLINICAL_COLUMNS if c not in PRIORITY_TREND_VARIABLES])
         self._render()
         return self._trends
@@ -153,6 +172,11 @@ class ClinicalTrendsWidget(QWidget):
                 ax.text(0.5, 0.5, f"{var}: No measurements recorded for {self._pred_res['patient_id']}", transform=ax.transAxes, ha="center", va="center", color=THEME_COLORS["text_muted"])
             if sep_hrs is not None:
                 ax.axvspan(int(sep_hrs.min()), int(sep_hrs.max()), color=THEME_COLORS["danger"], alpha=0.10)
+            if self._selected_hour is not None:
+                ax.axvline(self._selected_hour, color="#0891B2", linestyle=":", linewidth=1.6, zorder=4)
+                if t and t["available"] and self._selected_hour in t["hours"]:
+                    hi_pos = t["hours"].index(self._selected_hour)
+                    ax.scatter([self._selected_hour], [t["values"][hi_pos]], color="#0F172A", s=42, zorder=5)
             ax.set_ylabel(f"{var}\n({t['unit']})" if t and t["unit"] else var, fontsize=8.5)
 
         axes[0].set_title(f"Synchronized Clinical Variable Trends (Separate Unit Axes) — {self._pred_res['patient_id']}")
@@ -214,6 +238,7 @@ class TwelveHourTimelineWidget(QWidget):
         self._pred_res: Optional[Dict[str, Any]] = None
         self._var_trends: Dict[str, Any] = {}
         self._last_window: Optional[Dict[str, Any]] = None
+        self._last_12_xai: Optional[Dict[str, Any]] = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -291,10 +316,17 @@ class TwelveHourTimelineWidget(QWidget):
     def update_patient(self, pred_res: Dict[str, Any], var_trends: Dict[str, Any]) -> Dict[str, Any]:
         self._pred_res = pred_res
         self._var_trends = var_trends
+        self._last_12_xai = None
         max_hr = int(pred_res["patient_df"]["Hour"].max())
         self.start_spin.setRange(1, max(1, max_hr))
         self.start_spin.setValue(max(1, max_hr - 11))
         return self._recompute()
+
+    def set_explainability_bundle(self, bundle: Dict[str, Any]) -> None:
+        """Attach per-hour SHAP + previous-hour diffs for the Last 12 Observed Hours view."""
+        self._last_12_xai = analyze_last_12_hours_explainability(bundle)
+        if self._pred_res is not None and "Last 12" in self.win_mode_combo.currentText():
+            self._recompute()
 
     def _recompute(self) -> Dict[str, Any]:
         if self._pred_res is None:
@@ -305,18 +337,24 @@ class TwelveHourTimelineWidget(QWidget):
         risk = analyze_deterioration_and_risk(self._pred_res, w, self._var_trends)
         self._last_window = w
 
-        self.win_model.set_dataframe(w["table_df"])
+        if mode == "last_12" and self._last_12_xai is not None:
+            self.win_model.set_dataframe(self._last_12_xai["last_12_df"])
+        else:
+            self.win_model.set_dataframe(w["table_df"])
         self._render_chart(w)
 
         plain_12 = explain_12hour_plain(self._pred_res, w)
+        xai_extra = ""
+        if self._last_12_xai is not None:
+            xai_extra = "\n\nLAST 12 OBSERVED HOURS — SHAP & HOUR-TO-HOUR EXPLAINABILITY:\n" + self._last_12_xai["summary_text"]
         tech_details = "\n".join([
             plain_12["advanced_details"],
             f"Model Band: {risk['model_band']} | Label Consistency: {risk['uncertainty_note']}",
             f"Data Limitation: {risk['data_quality_limitations']}",
-        ])
+        ]) + xai_extra
         self.win_expl_panel.set_explanation(
             plain_12["what_am_i_looking_at"],
-            plain_12["what_happened"],
+            plain_12["what_happened"] + (f"\n\n{self._last_12_xai['summary_text']}" if self._last_12_xai else ""),
             plain_12["why_does_it_matter"],
             tech_details,
         )
@@ -324,6 +362,7 @@ class TwelveHourTimelineWidget(QWidget):
         self.summary_box.setPlainText(
             f"HOW READINGS CHANGED (HOURS {w['start_hour']}–{w['end_hour']})\n\n"
             + plain_12["periods_text"]
+            + xai_extra
             + "\n\nNote: Hours without measurements are left blank rather than guessed."
         )
         self.window_updated.emit(w)
